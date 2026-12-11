@@ -40,6 +40,7 @@
       </div>
 
       <div class="hud-actions">
+        <button id="btn-home" class="hud-chip" title="메인 화면으로 나가기">🏠 메인</button>
         <button id="btn-stage-modal" class="hud-chip" title="다른 도시/지역으로 이동">🗺️ 지역</button>
         <button id="btn-mode-switch" class="hud-chip" title="이동 모드 전환">🚶 자유이동</button>
         <button id="btn-sens" class="hud-chip" title="모션 공격 민감도 조절">감도:보통</button>
@@ -168,7 +169,10 @@
           <li><b>⚡ 체인 라이트닝:</b> 양손을 머리 위로 번쩍 0.3초 유지하면 연쇄 번개가 떨어집니다.</li>
           <li><b>🛡️ 아케인 실드:</b> 몬스터가 탄을 쏠 때 양팔을 X자로 교차하면 방어 후 반사탄을 발사합니다.</li>
         </ul>
-        <button id="btn-close-help" class="btn-primary">계속 플레이</button>
+        <div class="cta-stack">
+          <button id="btn-close-help" class="btn-primary">계속 플레이</button>
+          <button id="btn-help-home" class="btn-secondary">🏠 메인 화면으로 나가기</button>
+        </div>
       </div>
     </section>
 
@@ -178,7 +182,10 @@
         <h2>🗺️ 이동할 도시 / 지역 선택</h2>
         <p class="subtitle">원하는 지역을 선택하면 카메라 설정을 유지한 채 즉시 이동합니다.</p>
         <div id="modal-stage-list" class="stage-modal-list"></div>
-        <button id="btn-close-stages" class="btn-secondary">닫기</button>
+        <div class="cta-stack">
+          <button id="btn-close-stages" class="btn-secondary">닫기</button>
+          <button id="btn-stages-home" class="btn-secondary">🏠 메인 화면으로 나가기</button>
+        </div>
       </div>
     </section>
 

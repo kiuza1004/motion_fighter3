@@ -75,6 +75,13 @@ export class MotionTracker {
       return { ok: false, mode: 'error', error: err };
     }
 
+    // Reuse already-loaded PoseLandmarker if returning from Main Lobby (instant restart!)
+    if (this.poseLandmarker) {
+      this.mode = 'mediapipe';
+      this.onStatus('AI 포즈 트래킹 활성화');
+      return { ok: true, mode: 'mediapipe' };
+    }
+
     this.onStatus('AI 모션 엔진 로딩 중...');
 
     // Load MediaPipe PoseLandmarker Lite on CPU(WASM) so Three.js WebGL owns the GPU cleanly

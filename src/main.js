@@ -51,6 +51,9 @@ class MotionFighterApp {
       btnStartCamera: document.getElementById('btn-start-camera'),
       btnStartNoCam: document.getElementById('btn-start-nocam'),
 
+      btnHome: document.getElementById('btn-home'),
+      btnHelpHome: document.getElementById('btn-help-home'),
+      btnStagesHome: document.getElementById('btn-stages-home'),
       btnStageModal: document.getElementById('btn-stage-modal'),
       btnCloseStages: document.getElementById('btn-close-stages'),
       btnModeSwitch: document.getElementById('btn-mode-switch'),
@@ -129,6 +132,11 @@ class MotionFighterApp {
     // Start buttons
     this.dom.btnStartCamera.addEventListener('click', () => this.startGame(true));
     this.dom.btnStartNoCam.addEventListener('click', () => this.startGame(false));
+
+    // Return to Main Lobby Screen buttons (always accessible mid-game!)
+    this.dom.btnHome.addEventListener('click', () => this.returnToMainLobby());
+    this.dom.btnHelpHome.addEventListener('click', () => this.returnToMainLobby());
+    this.dom.btnStagesHome.addEventListener('click', () => this.returnToMainLobby());
 
     // In-game Stage Travel modal
     this.dom.btnStageModal.addEventListener('click', () => {
@@ -212,10 +220,7 @@ class MotionFighterApp {
     });
 
     this.dom.btnBackLobby.addEventListener('click', () => {
-      this.dom.overlayResult.classList.add('hidden');
-      this._showHud(false);
-      this.dom.overlayStart.classList.remove('hidden');
-      this.state.reset();
+      this.returnToMainLobby();
     });
 
     // Smooth 360° Virtual Analog Thumb Joystick handlers
@@ -369,6 +374,32 @@ class MotionFighterApp {
       this._showHud(true);
       this._syncModeUi();
     }
+  }
+
+  returnToMainLobby() {
+    this.paused = false;
+    this.manualShieldHeld = false;
+    this.queuedManualSpells.length = 0;
+    this.joy.active = false;
+    this.joy.x = 0;
+    this.joy.y = 0;
+    this.dom.joystickKnob.style.transform = 'translate(-50%, -50%)';
+    this.dom.banner.classList.add('hidden');
+    this.bannerTimer = 0;
+
+    if (this.cameraEnabled) {
+      this.tracker.stop();
+      this.cameraEnabled = false;
+    }
+
+    this.dom.overlayHelp.classList.add('hidden');
+    this.dom.overlayStages.classList.add('hidden');
+    this.dom.overlayResult.classList.add('hidden');
+    this._showHud(false);
+    this.state.reset();
+    this._renderStageSelectors();
+    this.dom.initStatus.textContent = '스마트폰을 세워두고 상반신이 보이게 서면 가장 잘 인식됩니다.';
+    this.dom.overlayStart.classList.remove('hidden');
   }
 
   _selectLobbyMode(mode) {
