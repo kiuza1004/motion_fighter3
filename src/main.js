@@ -1,11 +1,12 @@
-import { SoundEngine } from './audio/soundEngine.js?v=5';
-import { STAGES, getActiveStage } from './engine/cityMap.js?v=5';
-import { DoomRaycaster } from './engine/raycaster.js?v=5';
-import { Scene3DRenderer } from './engine/scene3d.js?v=5';
-import { createAssetPack } from './engine/textures.js?v=5';
-import { GameState } from './game/gameState.js?v=5';
-import { GestureEngine } from './motion/gestureEngine.js?v=5';
-import { MotionTracker } from './motion/motionTracker.js?v=5';
+import { SoundEngine } from './audio/soundEngine.js?v=1.6.0';
+import { STAGES, getActiveStage } from './engine/cityMap.js?v=1.6.0';
+import { DoomRaycaster } from './engine/raycaster.js?v=1.6.0';
+import { Scene3DRenderer } from './engine/scene3d.js?v=1.6.0';
+import { createAssetPack } from './engine/textures.js?v=1.6.0';
+import { GameState } from './game/gameState.js?v=1.6.0';
+import { GestureEngine } from './motion/gestureEngine.js?v=1.6.0';
+import { MotionTracker } from './motion/motionTracker.js?v=1.6.0';
+import { APP_VERSION, BUILD_DATE, RELEASE_NOTES } from './version.js?v=1.6.0';
 
 class MotionFighterApp {
   constructor() {
@@ -18,6 +19,8 @@ class MotionFighterApp {
       attackMeterFill: document.getElementById('attack-meter-fill'),
       motionStatus: document.getElementById('motion-status-pill'),
       hudTop: document.getElementById('hud-top'),
+      hudVersion: document.getElementById('hud-version'),
+      updateBar: document.getElementById('update-bar'),
       spellDock: document.getElementById('spell-dock'),
       steerMeter: document.getElementById('steer-meter'),
       steerDot: document.getElementById('steer-dot'),
@@ -51,6 +54,14 @@ class MotionFighterApp {
       modeAutoBtn: document.getElementById('select-mode-auto'),
       btnStartCamera: document.getElementById('btn-start-camera'),
       btnStartNoCam: document.getElementById('btn-start-nocam'),
+      btnLobbyManual: document.getElementById('btn-lobby-manual'),
+      btnLobbyVersion: document.getElementById('btn-lobby-version'),
+      manualVersionTag: document.getElementById('manual-version-tag'),
+      versionCheckStatus: document.getElementById('version-check-status'),
+      btnForceRefresh: document.getElementById('btn-force-refresh'),
+      releaseNotesList: document.getElementById('release-notes-list'),
+      manualTabs: Array.from(document.querySelectorAll('.manual-tab')),
+      manualPanes: Array.from(document.querySelectorAll('.manual-pane')),
 
       btnHome: document.getElementById('btn-home'),
       btnHelpHome: document.getElementById('btn-help-home'),
@@ -114,8 +125,10 @@ class MotionFighterApp {
     this.manualShieldHeld = false;
     this.queuedManualSpells = [];
 
+    this._renderVersionInfo();
     this._renderStageSelectors();
     this._bindEvents();
+    this._checkLatestVersion();
     this._lastFrameMs = performance.now();
 
     // Render live atmospheric city preview behind lobby card
@@ -133,6 +146,16 @@ class MotionFighterApp {
     // Start buttons
     this.dom.btnStartCamera.addEventListener('click', () => this.startGame(true));
     this.dom.btnStartNoCam.addEventListener('click', () => this.startGame(false));
+
+    // Lobby Manual & Version modal triggers + Auto-Update Force Refresh
+    this.dom.btnLobbyManual.addEventListener('click', () => this.openManual('move'));
+    this.dom.btnLobbyVersion.addEventListener('click', () => this.openManual('version'));
+    this.dom.btnForceRefresh.addEventListener('click', () => this._forceReloadLatest());
+    this.dom.updateBar.addEventListener('click', () => this._forceReloadLatest());
+
+    for (const tab of this.dom.manualTabs) {
+      tab.addEventListener('click', () => this._switchManualTab(tab.dataset.tab));
+    }
 
     // Return to Main Lobby Screen buttons (always accessible mid-game!)
     window.__returnToMain = () => this.returnToMainLobby();
@@ -201,8 +224,7 @@ class MotionFighterApp {
     });
 
     this.dom.btnHelp.addEventListener('click', () => {
-      this.paused = true;
-      this.dom.overlayHelp.classList.remove('hidden');
+      this.openManual('move');
     });
 
     this.dom.btnCloseHelp.addEventListener('click', () => {
@@ -330,6 +352,72 @@ class MotionFighterApp {
     });
   }
 
+  _renderVersionInfo() {
+    this.dom.btnLobbyVersion.textContent = APP_VERSION;
+    this.dom.hudVersion.textContent = APP_VERSION;
+    this.dom.manualVersionTag.textContent = `${APP_VERSION} (${BUILD_DATE})`;
+    this.dom.versionCheckStatus.textContent = `현재 실행 버전: ${APP_VERSION} (${BUILD_DATE}) · 서버 최신 버전 확인 중...`;
+
+    this.dom.releaseNotesList.innerHTML = '';
+    for (const rel of RELEASE_NOTES) {
+      const box = document.createElement('div');
+      box.className = 'release-item';
+      const itemsHtml = rel.items.map((item) => `<li>${item}</li>`).join('');
+      box.innerHTML = `
+        <div class="release-head">
+          <b>${rel.version}${rel.version === APP_VERSION ? ' (현재)' : ''}</b>
+          <span>${rel.date}</span>
+        </div>
+        <ul>${itemsHtml}</ul>
+      `;
+      this.dom.releaseNotesList.appendChild(box);
+    }
+  }
+
+  async _checkLatestVersion() {
+    try {
+      const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const serverVer = data && data.version ? data.version : APP_VERSION;
+      this._latestServerVersion = serverVer;
+
+      if (serverVer !== APP_VERSION) {
+        this.dom.updateBar.textContent = `🔄 새 버전 ${serverVer} 배포됨 (현재 ${APP_VERSION}) — 여기를 눌러 즉시 업데이트`;
+        this.dom.updateBar.classList.remove('hidden');
+        this.dom.versionCheckStatus.textContent = `⚠️ 새 버전 ${serverVer}이 있습니다! 아래 새로고침 버튼으로 즉시 갱신하세요. (현재 ${APP_VERSION})`;
+      } else {
+        this.dom.versionCheckStatus.textContent = `✅ 최신 버전(${APP_VERSION})을 실행 중입니다. (${BUILD_DATE})`;
+      }
+    } catch {
+      this.dom.versionCheckStatus.textContent = `현재 버전: ${APP_VERSION} (${BUILD_DATE})`;
+    }
+  }
+
+  _forceReloadLatest() {
+    const ver = encodeURIComponent(this._latestServerVersion || APP_VERSION);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    window.location.replace(`${base}?v=${ver}&t=${Date.now()}`);
+  }
+
+  openManual(tabName = 'move') {
+    const inGame = this.state.status === 'playing';
+    if (inGame) this.paused = true;
+    this.dom.btnHelpHome.classList.toggle('hidden', !inGame);
+    this.dom.btnCloseHelp.textContent = inGame ? '계속 플레이' : '닫기';
+    this._switchManualTab(tabName);
+    this.dom.overlayHelp.classList.remove('hidden');
+  }
+
+  _switchManualTab(tabName) {
+    for (const t of this.dom.manualTabs) {
+      t.classList.toggle('active', t.dataset.tab === tabName);
+    }
+    for (const p of this.dom.manualPanes) {
+      p.classList.toggle('active', p.dataset.pane === tabName);
+    }
+  }
+
   _renderStageSelectors() {
     // 1. Lobby 5-stage pill selector (clicking immediately previews live 3D world behind lobby!)
     this.dom.lobbyStageGrid.innerHTML = '';
@@ -446,6 +534,7 @@ class MotionFighterApp {
 
   _showHud(visible) {
     this.dom.hudTop.classList.toggle('hidden', !visible);
+    this.dom.hudVersion.classList.toggle('hidden', !visible);
     this.dom.spellDock.classList.toggle('hidden', !visible);
     this.dom.cameraPip.classList.toggle('hidden', !(visible && this.cameraEnabled));
     this.dom.btnCalibrate.classList.toggle('hidden', !this.cameraEnabled);
@@ -626,6 +715,12 @@ class MotionFighterApp {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
+const bootApp = () => {
   new MotionFighterApp();
-});
+};
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', bootApp);
+} else {
+  bootApp();
+}
