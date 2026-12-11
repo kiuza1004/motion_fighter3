@@ -18,9 +18,11 @@ class MotionFighterApp {
       hudTop: document.getElementById('hud-top'),
       spellDock: document.getElementById('spell-dock'),
       steerMeter: document.getElementById('steer-meter'),
-      steerNeedle: document.getElementById('steer-needle'),
+      steerDot: document.getElementById('steer-dot'),
       stepIndicator: document.getElementById('step-indicator'),
       touchDpad: document.getElementById('touch-dpad'),
+      joystickBase: document.getElementById('joystick-base'),
+      joystickKnob: document.getElementById('joystick-knob'),
 
       hpFill: document.getElementById('hp-fill'),
       hpVal: document.getElementById('hp-val'),
@@ -45,6 +47,7 @@ class MotionFighterApp {
       btnStartNoCam: document.getElementById('btn-start-nocam'),
 
       btnModeSwitch: document.getElementById('btn-mode-switch'),
+      btnSens: document.getElementById('btn-sens'),
       btnCalibrate: document.getElementById('btn-calibrate'),
       btnPadToggle: document.getElementById('btn-pad-toggle'),
       btnMute: document.getElementById('btn-mute'),
@@ -60,9 +63,6 @@ class MotionFighterApp {
       statKills: document.getElementById('stat-kills'),
       statTime: document.getElementById('stat-time'),
 
-      padLeft: document.getElementById('pad-left'),
-      padFwd: document.getElementById('pad-fwd'),
-      padRight: document.getElementById('pad-right'),
       spellBtns: Array.from(document.querySelectorAll('.spell-btn')),
       shieldBtn: document.getElementById('btn-spell-shield')
     };
@@ -95,9 +95,9 @@ class MotionFighterApp {
     this.bannerTimer = 0;
     this.nextManualHand = 'right';
 
-    // Keyboard & Touch manual controls
+    // Keyboard & Smooth Virtual Analog Joystick controls
     this.keys = new Set();
-    this.padState = { left: false, right: false, fwd: false };
+    this.joy = { active: false, pointerId: null, x: 0, y: 0 };
     this.manualShieldHeld = false;
     this.queuedManualSpells = [];
 
@@ -126,11 +126,26 @@ class MotionFighterApp {
       this.state.setMovementMode(next);
       this._syncModeUi();
       this.showBanner(
-        next === 'motion' ? '🚶 모션 자유 이동 전환' : '🧭 자동 순찰 이동 전환',
+        next === 'motion' ? '🚶 자유 이동 모드 전환' : '🧭 자동 순찰 이동 전환',
         next === 'motion'
-          ? '제자리 걸음으로 전진, 상체 기울임으로 회전하세요'
+          ? '상체를 숙이면 전진 · 펴면 정지 · 좌하단 스틱도 사용 가능'
           : '도시 루트를 자동 이동하며 마법 전투에 집중합니다'
       );
+    });
+
+    this.dom.btnSens.addEventListener('click', () => {
+      const order = ['normal', 'low', 'high'];
+      const labels = { low: '감도:둔감', normal: '감도:보통', high: '감도:민감' };
+      const tips = {
+        low: '크고 확실한 동작에만 공격이 발동합니다 (오작동 최소화)',
+        normal: '표준 감도 — 가슴 앞에서 확실히 펀치하면 발동합니다',
+        high: '가벼운 손동작에도 빠르게 반응합니다'
+      };
+      const idx = (order.indexOf(this.gestures.sensitivity) + 1) % order.length;
+      const next = order[idx];
+      this.gestures.setSensitivity(next);
+      this.dom.btnSens.textContent = labels[next];
+      this.showBanner(`🎚️ 공격 ${labels[next]}`, tips[next]);
     });
 
     this.dom.btnCalibrate.addEventListener('click', () => {
@@ -174,26 +189,52 @@ class MotionFighterApp {
       this.state.reset();
     });
 
-    // Touch D-pad press/release handlers
-    const bindHold = (el, key) => {
-      const down = (e) => {
-        e.preventDefault();
-        this.sound.unlock();
-        this.padState[key] = true;
-        el.classList.add('pressed');
-      };
-      const up = () => {
-        this.padState[key] = false;
-        el.classList.remove('pressed');
-      };
-      el.addEventListener('pointerdown', down);
-      el.addEventListener('pointerup', up);
-      el.addEventListener('pointercancel', up);
-      el.addEventListener('pointerleave', up);
+    // Smooth 360° Virtual Analog Thumb Joystick handlers
+    const base = this.dom.joystickBase;
+    const knob = this.dom.joystickKnob;
+    const maxRadius = 38;
+
+    const updateStickFromEvent = (e) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let dx = e.clientX - cx;
+      let dy = e.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRadius) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+      this.joy.x = dx / maxRadius; // -1 (left) .. +1 (right)
+      this.joy.y = -dy / maxRadius; // +1 (forward) .. -1 (backward)
+      knob.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), calc(-50% + ${dy.toFixed(1)}px))`;
     };
-    bindHold(this.dom.padLeft, 'left');
-    bindHold(this.dom.padFwd, 'fwd');
-    bindHold(this.dom.padRight, 'right');
+
+    const resetStick = () => {
+      this.joy.active = false;
+      this.joy.pointerId = null;
+      this.joy.x = 0;
+      this.joy.y = 0;
+      knob.style.transform = 'translate(-50%, -50%)';
+    };
+
+    base.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.sound.unlock();
+      this.joy.active = true;
+      this.joy.pointerId = e.pointerId;
+      if (base.setPointerCapture) base.setPointerCapture(e.pointerId);
+      updateStickFromEvent(e);
+    });
+    base.addEventListener('pointermove', (e) => {
+      if (!this.joy.active || e.pointerId !== this.joy.pointerId) return;
+      e.preventDefault();
+      updateStickFromEvent(e);
+    });
+    base.addEventListener('pointerup', (e) => {
+      if (e.pointerId === this.joy.pointerId) resetStick();
+    });
+    base.addEventListener('pointercancel', resetStick);
 
     // Bottom spell buttons (clickable/tappable fallback alongside motion gestures)
     for (const btn of this.dom.spellBtns) {
@@ -266,8 +307,8 @@ class MotionFighterApp {
       this.dom.btnStartCamera.disabled = false;
       this.dom.btnStartCamera.textContent = '📷 카메라 켜고 모션 게임 시작';
       this.cameraEnabled = res.ok;
-      // Show touch pad automatically if camera failed
-      this.dpadVisible = !res.ok;
+      // Keep the smooth virtual joystick visible in Free Move mode so moving is always effortless!
+      this.dpadVisible = !res.ok || this.selectedMode === 'motion';
     } else {
       this.cameraEnabled = false;
       this.dpadVisible = this.selectedMode === 'motion';
@@ -286,6 +327,7 @@ class MotionFighterApp {
     this.dom.spellDock.classList.toggle('hidden', !visible);
     this.dom.cameraPip.classList.toggle('hidden', !(visible && this.cameraEnabled));
     this.dom.btnCalibrate.classList.toggle('hidden', !this.cameraEnabled);
+    this.dom.btnSens.classList.toggle('hidden', !this.cameraEnabled);
     this.dom.touchDpad.classList.toggle('hidden', !(visible && this.dpadVisible));
     this.dom.steerMeter.classList.toggle(
       'hidden',
@@ -328,19 +370,26 @@ class MotionFighterApp {
     let manualForward = 0;
     let manualTurn = 0;
 
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.padState.fwd) {
+    if (this.joy.active) {
+      if (Math.abs(this.joy.y) > 0.12) manualForward += this.joy.y;
+      if (Math.abs(this.joy.x) > 0.12) manualTurn += this.joy.x;
+    }
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
       manualForward += 1;
     }
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
-      manualForward -= 0.7;
+      manualForward -= 0.75;
     }
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.padState.left) {
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) {
       manualTurn -= 1;
     }
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.padState.right) {
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) {
       manualTurn += 1;
     }
-    return { manualForward, manualTurn };
+    return {
+      manualForward: Math.max(-1, Math.min(1, manualForward)),
+      manualTurn: Math.max(-1, Math.min(1, manualTurn))
+    };
   }
 
   _updateHud(motionMeta) {
@@ -378,13 +427,15 @@ class MotionFighterApp {
       }
     }
 
-    // Motion status & steering needle
+    // Motion status & 2D body-move radar dot
     if (motionMeta) {
       this.dom.motionStatus.textContent = motionMeta.label;
-      const pct = 50 + motionMeta.leanRatio * 42;
-      this.dom.steerNeedle.style.left = `${Math.max(6, Math.min(94, pct))}%`;
-      this.dom.stepIndicator.textContent = motionMeta.stepActive ? '보행 중' : '정지';
-      this.dom.stepIndicator.classList.toggle('walking', motionMeta.stepActive);
+      const pctX = 50 + (motionMeta.leanRatio || 0) * 36;
+      const pctY = 50 - (motionMeta.forwardRatio || 0) * 36;
+      this.dom.steerDot.style.left = `${Math.max(12, Math.min(88, pctX))}%`;
+      this.dom.steerDot.style.top = `${Math.max(12, Math.min(88, pctY))}%`;
+      this.dom.stepIndicator.textContent = motionMeta.moveLabel || '정지';
+      this.dom.stepIndicator.classList.toggle('walking', Boolean(motionMeta.stepActive));
     }
   }
 

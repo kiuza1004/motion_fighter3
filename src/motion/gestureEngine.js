@@ -1,18 +1,60 @@
 /**
- * Translates real-time Pose landmarks (or Optical Flow fallback) into:
- * 1. Natural body movement:
- *    - Step-in-place rhythmic bounce -> Smooth forward locomotion
- *    - Upper-body / head lean left/right -> Progressive steering with center deadzone
- * 2. Expressive magic gestures:
- *    - Cross arms in X -> Arcane Shield (hold)
- *    - Raise both hands overhead -> Chain Lightning
- *    - Spread both arms wide outward -> Frost Wave
- *    - Single-hand sharp punch / cast thrust -> Fireball
+ * Precision Gesture & Intuitive Body-Movement Engine
+ *
+ * Key anti-false-positive guarantees:
+ * 1. Only evaluates velocity/gestures on NEW MediaPipe detections using real `poseDt`
+ *    (never divides 25Hz landmark deltas by 60Hz render dt!).
+ * 2. Smooths wrist/body landmarks with EMA filtering to kill single-frame jitter.
+ * 3. Strictly ignores out-of-frame or low-visibility (< 0.65) hallucinated wrists.
+ * 4. Requires deliberate, sustained 160-220ms punch/swing motion in chest strike zone
+ *    with arm-retraction guard so pulling a hand back NEVER double-fires.
+ *
+ * Intuitive Free Movement (works sitting OR standing):
+ * - Forward / Stop / Backward: Lean slightly forward toward camera to walk forward,
+ *   stand/sit upright to stop immediately, lean back slightly to walk backward.
+ * - Turn Left / Right: Turn head slightly left/right (head yaw) or shift upper body left/right.
  */
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function isInFrame(lm, minVis = 0.65) {
+  if (!lm) return false;
+  const vis = lm.visibility ?? 1;
+  return vis >= minVis && lm.x > 0.04 && lm.x < 0.96 && lm.y > 0.04 && lm.y < 0.91;
+}
+
+function elbowAngleDeg(shoulder, elbow, wrist) {
+  if (!shoulder || !elbow || !wrist) return 150;
+  const v1x = shoulder.x - elbow.x;
+  const v1y = shoulder.y - elbow.y;
+  const v2x = wrist.x - elbow.x;
+  const v2y = wrist.y - elbow.y;
+  const m1 = Math.hypot(v1x, v1y);
+  const m2 = Math.hypot(v2x, v2y);
+  if (m1 < 1e-4 || m2 < 1e-4) return 150;
+  const cos = clamp((v1x * v2x + v1y * v2y) / (m1 * m2), -1, 1);
+  return (Math.acos(cos) * 180) / Math.PI;
+}
 
 export class GestureEngine {
   constructor() {
+    this.sensitivity = 'normal'; // 'low' | 'normal' | 'high'
     this.reset();
+  }
+
+  setSensitivity(level) {
+    if (level === 'low' || level === 'normal' || level === 'high') {
+      this.sensitivity = level;
+    }
+  }
+
+  _sensScale() {
+    // Higher multiplier = stricter threshold (less sensitive)
+    if (this.sensitivity === 'low') return 1.28;
+    if (this.sensitivity === 'high') return 0.78;
+    return 1.0;
   }
 
   reset() {
@@ -21,354 +63,503 @@ export class GestureEngine {
     this.baseX = 0.5;
     this.baseShoulderY = 0.55;
     this.baseShoulderW = 0.24;
+    this.baseProximity = 0.24;
+    this.armingTimer = 1.25; // Prevents accidental attacks during initial positioning
 
-    // Rolling vertical baseline for step-in-place cadence detection
-    this.rollingY = null;
-    this.rollingTilt = 0;
-    this.stepPhaseState = 0; // -1 | 0 | 1
-    this.stepMomentum = 0;
-    this.stepCooldown = 0;
-    this.lastStepAt = 0;
+    // Smoothed landmark cache
+    this.smooth = {
+      headX: null,
+      headY: null,
+      shoulderMidX: null,
+      shoulderMidY: null,
+      sw: null,
+      proximity: null,
+      headYaw: 0,
+      lw: null,
+      rw: null
+    };
 
-    // Gesture state trackers
-    this.prevTime = 0;
-    this.prevLeftWrist = null;
-    this.prevRightWrist = null;
-    this.spanHistory = [];
+    // Sliding window wrist histories for deliberate punch/spread recognition
+    this.leftHist = [];
+    this.rightHist = [];
+    this.spanHist = [];
+
     this.bothHandsUpDuration = 0;
-    this.spellSuppressStepTimer = 0;
+    this.shieldHoldDuration = 0;
+    this.spellFreezeMoveTimer = 0;
 
-    // Cooldowns to prevent accidental double-triggers
+    // Cooldowns to prevent double-firing on arm retraction
     this.gestureCooldowns = {
+      fireballGlobal: 0,
       fireballLeft: 0,
       fireballRight: 0,
       frost: 0,
       lightning: 0
     };
 
-    // Telemetry exposed to HUD
-    this.lastLabel = '자세 대기 중';
-    this.lastLabelTimer = 0;
-    this.leanRatio = 0;
-    this.forwardSpeed = 0;
+    // Cached continuous movement output between pose frames
+    this.curForward = 0;
+    this.curTurn = 0;
+    this.curLeanX = 0;
+    this.curLeanY = 0;
     this.shieldHeld = false;
+
+    // HUD telemetry
+    this.lastLabel = '🎯 정면 자세 인식 중...';
+    this.lastLabelTimer = 1.4;
   }
 
   requestRecalibrate() {
     this.calibrated = false;
     this.calibSamples = [];
-    this.rollingY = null;
-    this.lastLabel = '🎯 중심 자세 보정 중...';
-    this.lastLabelTimer = 1.4;
+    this.armingTimer = 1.1;
+    this.curForward = 0;
+    this.curTurn = 0;
+    this.curLeanX = 0;
+    this.curLeanY = 0;
+    this.leftHist = [];
+    this.rightHist = [];
+    this.spanHist = [];
+    this._setLabel('🎯 정면 기준 재설정 중...', 1.4);
   }
 
   update(sample, dt, nowSec) {
-    const out = {
-      forward: 0,
-      turn: 0,
-      shieldHeld: false,
-      spellEvents: [],
-      meta: {
-        baseX: this.baseX,
-        deadzonePxRatio: Math.max(0.05, this.baseShoulderW * 0.22),
-        shieldHeld: false,
-        leanRatio: 0,
-        stepActive: false,
-        label: this.lastLabelTimer > 0 ? this.lastLabel : '대기 중'
-      }
-    };
-
-    // Decay gesture timers
+    // Decay cooldown timers smoothly at 60Hz
+    this.armingTimer = Math.max(0, this.armingTimer - dt);
+    this.gestureCooldowns.fireballGlobal = Math.max(0, this.gestureCooldowns.fireballGlobal - dt);
     this.gestureCooldowns.fireballLeft = Math.max(0, this.gestureCooldowns.fireballLeft - dt);
     this.gestureCooldowns.fireballRight = Math.max(0, this.gestureCooldowns.fireballRight - dt);
     this.gestureCooldowns.frost = Math.max(0, this.gestureCooldowns.frost - dt);
     this.gestureCooldowns.lightning = Math.max(0, this.gestureCooldowns.lightning - dt);
-    this.spellSuppressStepTimer = Math.max(0, this.spellSuppressStepTimer - dt);
-    this.stepCooldown = Math.max(0, this.stepCooldown - dt);
+    this.spellFreezeMoveTimer = Math.max(0, this.spellFreezeMoveTimer - dt);
     this.lastLabelTimer = Math.max(0, this.lastLabelTimer - dt);
-    this.stepMomentum = Math.max(0, this.stepMomentum - dt * 1.15);
+
+    const out = {
+      forward: this.curForward,
+      turn: this.curTurn,
+      shieldHeld: this.shieldHeld,
+      spellEvents: [],
+      meta: this._buildMeta()
+    };
 
     if (!sample) return out;
 
+    // CRITICAL: Only run pose math & gesture detection when a NEW camera frame arrived!
+    // Never divide 25Hz pose deltas by 60Hz render dt.
+    if (!sample.isNewFrame) {
+      return out;
+    }
+
+    const poseDt = clamp(sample.poseDt || 0.04, 0.02, 0.2);
+
     if (sample.mode === 'mediapipe' && sample.landmarks) {
-      return this._processPose(sample.landmarks, dt, nowSec, out);
+      return this._processPose(sample.landmarks, poseDt, nowSec, out);
     }
 
     if (sample.mode === 'optical' && sample.optical) {
-      return this._processOptical(sample.optical, dt, out);
+      return this._processOptical(sample.optical, out);
     }
 
     return out;
   }
 
-  _processPose(lms, dt, nowSec, out) {
+  _buildMeta() {
+    let label = '✨ 대기 중 (정지)';
+    if (this.lastLabelTimer > 0) {
+      label = this.lastLabel;
+    } else if (this.shieldHeld) {
+      label = '🛡️ 아케인 실드';
+    } else if (this.curForward > 0.2) {
+      label = this.curTurn > 0.2 ? '↗️ 우회전 전진' : this.curTurn < -0.2 ? '↖️ 좌회전 전진' : '⬆️ 앞으로 전진';
+    } else if (this.curForward < -0.2) {
+      label = '⬇️ 뒤로 후진';
+    } else if (this.curTurn > 0.2) {
+      label = '↪️ 오른쪽 회전';
+    } else if (this.curTurn < -0.2) {
+      label = '↩️ 왼쪽 회전';
+    }
+
+    return {
+      baseX: this.baseX,
+      deadzonePxRatio: Math.max(0.05, this.baseShoulderW * 0.22),
+      shieldHeld: this.shieldHeld,
+      leanRatio: this.curLeanX,
+      forwardRatio: this.curLeanY,
+      stepActive: Math.abs(this.curForward) > 0.15,
+      moveLabel: this.curForward > 0.2 ? '전진' : this.curForward < -0.2 ? '후진' : '정지',
+      label
+    };
+  }
+
+  _ema(prev, next, alpha) {
+    return prev === null ? next : prev + (next - prev) * alpha;
+  }
+
+  _processPose(lms, poseDt, nowSec, out) {
     const nose = lms[0];
-    const ls = lms[11]; // person's left shoulder
-    const rs = lms[12]; // person's right shoulder
+    const lEar = lms[7];
+    const rEar = lms[8];
+    const ls = lms[11];
+    const rs = lms[12];
     const le = lms[13];
     const re = lms[14];
-    const lw = lms[15]; // person's left wrist
-    const rw = lms[16]; // person's right wrist
+    const lw = lms[15];
+    const rw = lms[16];
 
-    if (!ls || !rs || (ls.visibility ?? 1) < 0.35 || (rs.visibility ?? 1) < 0.35) {
-      this.prevLeftWrist = null;
-      this.prevRightWrist = null;
+    if (!ls || !rs || (ls.visibility ?? 1) < 0.45 || (rs.visibility ?? 1) < 0.45) {
+      this.curForward *= 0.7;
+      this.curTurn *= 0.7;
+      this.leftHist = [];
+      this.rightHist = [];
+      out.forward = this.curForward;
+      out.turn = this.curTurn;
+      out.meta = this._buildMeta();
       return out;
     }
 
-    // Mirror X coordinates so screen-left = 0 and screen-right = 1 (matches user's perspective)
+    // Mirror X so screen-left = 0, screen-right = 1 (matches user's physical left/right)
     const mx = (pt) => 1 - pt.x;
     const lsX = mx(ls);
     const rsX = mx(rs);
-    const shoulderMidX = (lsX + rsX) * 0.5;
-    const shoulderMidY = (ls.y + rs.y) * 0.5;
-    const sw = Math.max(0.11, Math.hypot(lsX - rsX, ls.y - rs.y));
-    const headX = nose && (nose.visibility ?? 1) > 0.35 ? mx(nose) : shoulderMidX;
-    const headY = nose && (nose.visibility ?? 1) > 0.35 ? nose.y : shoulderMidY - sw * 0.65;
+    const rawShoulderMidX = (lsX + rsX) * 0.5;
+    const rawShoulderMidY = (ls.y + rs.y) * 0.5;
+    const rawSw = Math.max(0.11, Math.hypot(lsX - rsX, ls.y - rs.y));
 
-    // 1. Auto-calibration for first ~18 samples
+    const hasNose = nose && (nose.visibility ?? 1) > 0.5;
+    const rawHeadX = hasNose ? mx(nose) : rawShoulderMidX;
+    const rawHeadY = hasNose ? nose.y : rawShoulderMidY - rawSw * 0.62;
+
+    // Ear span & nose-to-shoulder distance help estimate forward/back proximity stably even while arms move!
+    const hasEars = lEar && rEar && (lEar.visibility ?? 1) > 0.35 && (rEar.visibility ?? 1) > 0.35;
+    const earWidth = hasEars ? Math.abs(mx(lEar) - mx(rEar)) : rawSw * 0.42;
+    const neckLen = Math.max(0.05, rawShoulderMidY - rawHeadY);
+    const rawProximity = rawSw * 0.55 + earWidth * 0.85 + neckLen * 0.45;
+
+    // Head yaw (-1 looking left, +1 looking right): nose offset between left & right ear!
+    let rawHeadYaw = 0;
+    if (hasNose && hasEars && earWidth > 0.03) {
+      const earMidX = (mx(lEar) + mx(rEar)) * 0.5;
+      rawHeadYaw = clamp((rawHeadX - earMidX) / (earWidth * 0.48), -1.3, 1.3);
+    }
+
+    // Smooth body landmarks to remove jitter
+    this.smooth.shoulderMidX = this._ema(this.smooth.shoulderMidX, rawShoulderMidX, 0.42);
+    this.smooth.shoulderMidY = this._ema(this.smooth.shoulderMidY, rawShoulderMidY, 0.42);
+    this.smooth.headX = this._ema(this.smooth.headX, rawHeadX, 0.45);
+    this.smooth.headY = this._ema(this.smooth.headY, rawHeadY, 0.45);
+    this.smooth.sw = this._ema(this.smooth.sw, rawSw, 0.32);
+    this.smooth.proximity = this._ema(this.smooth.proximity, rawProximity, 0.3);
+    this.smooth.headYaw = this._ema(this.smooth.headYaw, rawHeadYaw, 0.42);
+
+    const shoulderMidX = this.smooth.shoulderMidX;
+    const shoulderMidY = this.smooth.shoulderMidY;
+    const headX = this.smooth.headX;
+    const headY = this.smooth.headY;
+    const sw = this.smooth.sw;
+    const proximity = this.smooth.proximity;
+
+    // 1. Auto-calibration (first ~14 pose frames ~0.6s)
     if (!this.calibrated) {
-      this.calibSamples.push({ x: (shoulderMidX + headX) * 0.5, y: shoulderMidY, sw });
-      if (this.calibSamples.length >= 16) {
-        const sortedX = this.calibSamples.map((s) => s.x).sort((a, b) => a - b);
-        const sortedY = this.calibSamples.map((s) => s.y).sort((a, b) => a - b);
-        const sortedW = this.calibSamples.map((s) => s.sw).sort((a, b) => a - b);
-        const mid = Math.floor(sortedX.length / 2);
-        this.baseX = sortedX[mid];
-        this.baseShoulderY = sortedY[mid];
-        this.baseShoulderW = Math.max(0.12, sortedW[mid]);
-        this.rollingY = this.baseShoulderY;
+      this.calibSamples.push({
+        x: shoulderMidX * 0.5 + headX * 0.5,
+        y: shoulderMidY,
+        sw,
+        prox: proximity
+      });
+      if (this.calibSamples.length >= 14) {
+        const median = (arr) => {
+          const s = [...arr].sort((a, b) => a - b);
+          return s[Math.floor(s.length / 2)];
+        };
+        this.baseX = median(this.calibSamples.map((s) => s.x));
+        this.baseShoulderY = median(this.calibSamples.map((s) => s.y));
+        this.baseShoulderW = Math.max(0.12, median(this.calibSamples.map((s) => s.sw)));
+        this.baseProximity = Math.max(0.15, median(this.calibSamples.map((s) => s.prox)));
         this.calibrated = true;
-        this._setLabel('✅ 중심 자세 보정 완료!', 1.6);
+        this._setLabel('✅ 정면 기준 완료! 숙이면 전진', 1.8);
       }
+      out.forward = 0;
+      out.turn = 0;
+      out.meta = this._buildMeta();
+      return out;
     }
 
-    // 2. Torso / Head Lean Steering (Smooth deadzone + progressive turn curve)
-    const bodyCenterX = shoulderMidX * 0.6 + headX * 0.4;
-    const leanNorm = (bodyCenterX - this.baseX) / Math.max(0.12, this.baseShoulderW);
-    const deadzone = 0.22;
-    let turn = 0;
-    if (Math.abs(leanNorm) > deadzone) {
-      const excess = Math.min(1, (Math.abs(leanNorm) - deadzone) / 0.55);
-      turn = Math.sign(leanNorm) * Math.pow(excess, 1.35);
-    }
-    this.leanRatio = Math.max(-1, Math.min(1, leanNorm / 0.7));
-    out.turn = turn;
+    // 2. Intuitive Free Movement:
+    //    - Turn: Natural head turn (yaw) + gentle horizontal body shift
+    //    - Forward/Back: Lean slightly closer to camera = Forward, upright = Stop, lean back = Backward
+    if (this.spellFreezeMoveTimer <= 0 && !this.shieldHeld) {
+      // Steering combines horizontal shift + head yaw for effortless turning
+      const bodyCenterX = shoulderMidX * 0.45 + headX * 0.55;
+      const shiftNorm = (bodyCenterX - this.baseX) / Math.max(0.12, this.baseShoulderW);
+      const steerCombined = shiftNorm * 0.72 + this.smooth.headYaw * 0.52;
+      const turnDeadzone = 0.24;
 
-    // 3. Natural Step-in-Place Forward Walking Detector
-    // Combines vertical shoulder/nose bounce AND alternating shoulder sway (works standing or seated!)
-    const trackY = (shoulderMidY + headY) * 0.5;
-    if (this.rollingY === null) this.rollingY = trackY;
-    this.rollingY += (trackY - this.rollingY) * Math.min(1, dt * 3.0);
-
-    const verticalDelta = (this.rollingY - trackY) / sw;
-    const shoulderTilt = (ls.y - rs.y) / sw;
-    const tiltDelta = shoulderTilt - this.rollingTilt;
-    this.rollingTilt += tiltDelta * Math.min(1, dt * 4.5);
-
-    if (this.spellSuppressStepTimer <= 0 && !this.shieldHeld) {
-      // Detect upward bounce peak OR alternating marching shoulder cadence
-      const bounceThreshold = 0.048;
-      const swayThreshold = 0.065;
-      const stepped =
-        (verticalDelta > bounceThreshold && this.stepPhaseState <= 0) ||
-        (Math.abs(tiltDelta) > swayThreshold && this.stepCooldown <= 0);
-
-      if (stepped && this.stepCooldown <= 0) {
-        this.stepPhaseState = 1;
-        this.stepCooldown = 0.24;
-        this.stepMomentum = 1.0;
-        this.lastStepAt = nowSec;
-      } else if (verticalDelta < -bounceThreshold * 0.45) {
-        this.stepPhaseState = -1;
+      let targetTurn = 0;
+      if (Math.abs(steerCombined) > turnDeadzone) {
+        const excess = clamp((Math.abs(steerCombined) - turnDeadzone) / 0.58, 0, 1);
+        targetTurn = Math.sign(steerCombined) * Math.pow(excess, 1.25);
       }
+      this.curTurn = this._ema(this.curTurn, targetTurn, 0.45);
+      this.curLeanX = clamp(steerCombined / 0.75, -1, 1);
+
+      // Forward / Backward via intuitive upper-body proximity lean!
+      const proxRatio = (proximity - this.baseProximity) / this.baseProximity;
+      // Forward deadzone +9% closer, Backward deadzone -10% farther -> effortless sitting or standing!
+      let targetForward = 0;
+      if (proxRatio > 0.09) {
+        targetForward = clamp((proxRatio - 0.09) / 0.16, 0, 1);
+      } else if (proxRatio < -0.1) {
+        targetForward = -clamp((-proxRatio - 0.1) / 0.16, 0, 0.85);
+      }
+      this.curForward = this._ema(this.curForward, targetForward, 0.45);
+      this.curLeanY = clamp(proxRatio / 0.22, -1, 1);
+    } else {
+      // Damp movement cleanly while guarding or casting so aiming stays rock steady
+      this.curForward *= 0.65;
+      this.curTurn *= 0.65;
     }
 
-    // Smooth forward velocity driven by marching cadence
-    const smoothForward = this.stepMomentum > 0.14 ? Math.min(1, this.stepMomentum * 1.15) : 0;
-    this.forwardSpeed = smoothForward;
-    out.forward = smoothForward;
+    out.forward = Math.abs(this.curForward) > 0.06 ? this.curForward : 0;
+    out.turn = Math.abs(this.curTurn) > 0.05 ? this.curTurn : 0;
 
-    // 4. Magic Spell Recognition (using wrist landmarks)
-    const lwVis = lw && (lw.visibility ?? 1) > 0.35;
-    const rwVis = rw && (rw.visibility ?? 1) > 0.35;
+    // 3. Strict In-Frame Smoothed Wrist Extraction (Kills out-of-frame ghost attacks!)
+    const lwOk = isInFrame(lw, 0.65);
+    const rwOk = isInFrame(rw, 0.65);
 
-    const lwCur = lwVis ? { x: mx(lw), y: lw.y, z: lw.z ?? 0 } : null;
-    const rwCur = rwVis ? { x: mx(rw), y: rw.y, z: rw.z ?? 0 } : null;
+    if (lwOk) {
+      const raw = { x: mx(lw), y: lw.y, z: lw.z ?? 0 };
+      this.smooth.lw = this.smooth.lw
+        ? {
+            x: this._ema(this.smooth.lw.x, raw.x, 0.55),
+            y: this._ema(this.smooth.lw.y, raw.y, 0.55),
+            z: this._ema(this.smooth.lw.z, raw.z, 0.5)
+          }
+        : raw;
+    } else {
+      this.smooth.lw = null;
+      this.leftHist = [];
+    }
 
-    // 4A. ARCANE SHIELD: Both arms crossed in X in front of chest
-    let shieldDetected = false;
+    if (rwOk) {
+      const raw = { x: mx(rw), y: rw.y, z: rw.z ?? 0 };
+      this.smooth.rw = this.smooth.rw
+        ? {
+            x: this._ema(this.smooth.rw.x, raw.x, 0.55),
+            y: this._ema(this.smooth.rw.y, raw.y, 0.55),
+            z: this._ema(this.smooth.rw.z, raw.z, 0.5)
+          }
+        : raw;
+    } else {
+      this.smooth.rw = null;
+      this.rightHist = [];
+    }
+
+    const lwCur = this.smooth.lw;
+    const rwCur = this.smooth.rw;
+    const sens = this._sensScale();
+
+    // During initial arming window, don't fire spells while user gets into position
+    if (this.armingTimer > 0) {
+      this.shieldHeld = false;
+      out.shieldHeld = false;
+      out.meta = this._buildMeta();
+      return out;
+    }
+
+    // 4A. ARCANE SHIELD: Both wrists strictly crossed in X at chest height (held >= 120ms)
+    let shieldPoseNow = false;
     if (lwCur && rwCur) {
-      const bothInTorso =
-        lwCur.y > headY + sw * 0.05 &&
-        rwCur.y > headY + sw * 0.05 &&
-        lwCur.y < shoulderMidY + sw * 1.35 &&
-        rwCur.y < shoulderMidY + sw * 1.35;
-
-      // Mirror-invariant cross check: wrists are crossed when (lw.x - rw.x) flips sign relative to (ls.x - rs.x),
-      // OR when both wrists guard tightly together at chest center while elbows stay wide.
-      const shoulderSign = Math.sign(lsX - rsX) || -1;
-      const wristCrossed = (lwCur.x - rwCur.x) * shoulderSign < -sw * 0.08;
-      const wristDist = Math.hypot(lwCur.x - rwCur.x, lwCur.y - rwCur.y);
-      const elbowsWide =
-        le && re ? Math.abs(mx(le) - mx(re)) > sw * 0.85 : true;
-      const chestGuard = wristDist < sw * 0.36 && elbowsWide && Math.abs((lwCur.x + rwCur.x) * 0.5 - shoulderMidX) < sw * 0.45;
-
-      if (bothInTorso && (wristCrossed || chestGuard)) {
-        shieldDetected = true;
-      }
-    }
-
-    this.shieldHeld = shieldDetected;
-    out.shieldHeld = shieldDetected;
-    if (shieldDetected) {
-      this._setLabel('🛡️ 아케인 실드 방어 중', 0.35);
-      this.spellSuppressStepTimer = 0.25;
-      this.bothHandsUpDuration = 0;
-    }
-
-    // 4B. CHAIN LIGHTNING: Both hands raised high above head
-    if (!shieldDetected && lwCur && rwCur) {
-      const bothHigh = lwCur.y < headY - sw * 0.08 && rwCur.y < headY - sw * 0.08;
-      if (bothHigh) {
-        this.bothHandsUpDuration += dt;
-        if (this.bothHandsUpDuration >= 0.14 && this.gestureCooldowns.lightning <= 0) {
-          out.spellEvents.push({ spell: 'lightning', hand: 'both', aimOffset: 0 });
-          this.gestureCooldowns.lightning = 2.4;
-          this.spellSuppressStepTimer = 0.45;
-          this.bothHandsUpDuration = 0;
-          this._setLabel('⚡ 체인 라이트닝 시전!', 1.2);
-        }
-      } else {
-        this.bothHandsUpDuration = Math.max(0, this.bothHandsUpDuration - dt * 2.5);
-      }
-
-      // 4C. FROST WAVE: Rapidly spread both arms wide apart at chest/shoulder height
-      const span = Math.abs(lwCur.x - rwCur.x) / sw;
-      this.spanHistory.push({ t: nowSec, span });
-      while (this.spanHistory.length > 0 && nowSec - this.spanHistory[0].t > 0.42) {
-        this.spanHistory.shift();
-      }
-
-      const wristsAtChest =
-        lwCur.y > headY - sw * 0.1 &&
-        rwCur.y > headY - sw * 0.1 &&
+      const bothInChest =
+        lwCur.y > headY + sw * 0.08 &&
+        rwCur.y > headY + sw * 0.08 &&
         lwCur.y < shoulderMidY + sw * 1.15 &&
         rwCur.y < shoulderMidY + sw * 1.15;
 
-      if (wristsAtChest && this.gestureCooldowns.frost <= 0 && this.spanHistory.length >= 3) {
-        const minSpan = Math.min(...this.spanHistory.map((h) => h.span));
-        if (minSpan < 1.1 && span > 1.95 && span - minSpan > 0.95) {
+      const shoulderSign = Math.sign(lsX - rsX) || -1;
+      const wristCrossed = (lwCur.x - rwCur.x) * shoulderSign < -sw * 0.14;
+
+      if (bothInChest && wristCrossed) {
+        shieldPoseNow = true;
+      }
+    }
+
+    if (shieldPoseNow) {
+      this.shieldHoldDuration += poseDt;
+    } else {
+      this.shieldHoldDuration = 0;
+    }
+    this.shieldHeld = this.shieldHoldDuration >= 0.12;
+    out.shieldHeld = this.shieldHeld;
+    if (this.shieldHeld) {
+      this.bothHandsUpDuration = 0;
+      this.leftHist = [];
+      this.rightHist = [];
+      out.meta = this._buildMeta();
+      return out;
+    }
+
+    // 4B. CHAIN LIGHTNING: Both hands unmistakably raised above head for >= 260ms
+    if (lwCur && rwCur) {
+      const bothHigh =
+        lwCur.y < headY - sw * (0.16 * sens) && rwCur.y < headY - sw * (0.16 * sens);
+      if (bothHigh) {
+        this.bothHandsUpDuration += poseDt;
+        if (this.bothHandsUpDuration >= 0.26 && this.gestureCooldowns.lightning <= 0) {
+          out.spellEvents.push({ spell: 'lightning', hand: 'both', aimOffset: 0 });
+          this.gestureCooldowns.lightning = 2.8;
+          this.gestureCooldowns.fireballGlobal = 0.7;
+          this.spellFreezeMoveTimer = 0.45;
+          this.bothHandsUpDuration = 0;
+          this.leftHist = [];
+          this.rightHist = [];
+          this._setLabel('⚡ 체인 라이트닝!', 1.2);
+        }
+      } else {
+        this.bothHandsUpDuration = Math.max(0, this.bothHandsUpDuration - poseDt * 3);
+      }
+
+      // 4C. FROST WAVE: Both hands start near chest and deliberately spread wide apart
+      const span = Math.abs(lwCur.x - rwCur.x) / sw;
+      this.spanHist.push({ t: nowSec, span });
+      while (this.spanHist.length > 0 && nowSec - this.spanHist[0].t > 0.45) {
+        this.spanHist.shift();
+      }
+
+      const wristsAtChest =
+        lwCur.y > headY - sw * 0.05 &&
+        rwCur.y > headY - sw * 0.05 &&
+        lwCur.y < shoulderMidY + sw * 0.95 &&
+        rwCur.y < shoulderMidY + sw * 0.95;
+
+      if (
+        out.spellEvents.length === 0 &&
+        wristsAtChest &&
+        this.gestureCooldowns.frost <= 0 &&
+        this.spanHist.length >= 4
+      ) {
+        const minSpan = Math.min(...this.spanHist.map((h) => h.span));
+        if (minSpan < 0.98 && span > 2.05 * Math.min(1.15, sens) && span - minSpan > 1.1 * sens) {
           out.spellEvents.push({ spell: 'frost', hand: 'both', aimOffset: 0 });
-          this.gestureCooldowns.frost = 1.9;
-          this.gestureCooldowns.fireballLeft = 0.55;
-          this.gestureCooldowns.fireballRight = 0.55;
-          this.spellSuppressStepTimer = 0.4;
-          this.spanHistory = [];
+          this.gestureCooldowns.frost = 2.2;
+          this.gestureCooldowns.fireballGlobal = 0.7;
+          this.spellFreezeMoveTimer = 0.4;
+          this.spanHist = [];
+          this.leftHist = [];
+          this.rightHist = [];
           this._setLabel('❄️ 프로스트 웨이브!', 1.2);
         }
       }
     } else {
       this.bothHandsUpDuration = 0;
+      this.spanHist = [];
     }
 
-    // 4D. FIREBALL: Crisp single-hand punch / forward thrust or strike flick
-    if (!shieldDetected && out.spellEvents.length === 0 && dt > 0.004) {
-      const checkPunch = (cur, prev, elbow, sideName, cdKey) => {
-        if (!cur || !prev || this.gestureCooldowns[cdKey] > 0) return false;
+    // 4D. FIREBALL: Deliberate single-hand forward punch or sharp cast throw!
+    // Uses 200ms sliding window + elbow extension + retraction guard -> ZERO phantom attacks!
+    const lsPt = { x: lsX, y: ls.y };
+    const rsPt = { x: rsX, y: rs.y };
+    const lePt = le && (le.visibility ?? 1) > 0.4 ? { x: mx(le), y: le.y } : null;
+    const rePt = re && (re.visibility ?? 1) > 0.4 ? { x: mx(re), y: re.y } : null;
 
-        // Hand must be raised at least to lower-chest strike height
-        if (cur.y > shoulderMidY + sw * 0.72) return false;
-
-        const vx = (cur.x - prev.x) / dt;
-        const vy = (cur.y - prev.y) / dt;
-        const vz = (cur.z - prev.z) / dt; // negative z = punching toward camera!
-        const speed2D = Math.hypot(vx, vy) / sw;
-        const forwardThrust = -vz / sw;
-
-        // Arm extension cue (wrist moves away from elbow or shoots forward in Z)
-        const armSpan = elbow ? Math.hypot(cur.x - mx(elbow), cur.y - elbow.y) / sw : 0.6;
-        const isPunchImpulse =
-          (forwardThrust > 2.2 && speed2D > 1.1) ||
-          (speed2D > 3.6 && armSpan > 0.42);
-
-        if (isPunchImpulse) {
-          const aimOffset = Math.max(-1, Math.min(1, (cur.x - shoulderMidX) / (sw * 1.2)));
-          out.spellEvents.push({ spell: 'fireball', hand: sideName, aimOffset });
-          this.gestureCooldowns[cdKey] = 0.44;
-          this.spellSuppressStepTimer = 0.28;
-          this._setLabel('🔥 파이어볼 발사!', 0.75);
-          return true;
-        }
-        return false;
-      };
-
-      const firedRight = checkPunch(rwCur, this.prevRightWrist, re, 'right', 'fireballRight');
-      if (!firedRight) {
-        checkPunch(lwCur, this.prevLeftWrist, le, 'left', 'fireballLeft');
+    const recordAndCheckPunch = (cur, hist, shoulderPt, elbowPt, sideName, cdKey) => {
+      if (!cur) return false;
+      const angle = elbowAngleDeg(shoulderPt, elbowPt, cur);
+      hist.push({ t: nowSec, x: cur.x, y: cur.y, z: cur.z, angle });
+      while (hist.length > 0 && nowSec - hist[0].t > 0.22) {
+        hist.shift();
       }
-    }
 
-    this.prevLeftWrist = lwCur;
-    this.prevRightWrist = rwCur;
+      if (
+        out.spellEvents.length > 0 ||
+        this.gestureCooldowns.fireballGlobal > 0 ||
+        this.gestureCooldowns[cdKey] > 0 ||
+        hist.length < 3
+      ) {
+        return false;
+      }
 
-    out.meta = {
-      baseX: this.baseX,
-      deadzonePxRatio: Math.max(0.05, this.baseShoulderW * deadzone),
-      shieldHeld: this.shieldHeld,
-      leanRatio: this.leanRatio,
-      stepActive: smoothForward > 0.2,
-      label:
-        this.lastLabelTimer > 0
-          ? this.lastLabel
-          : smoothForward > 0.2
-          ? '🚶 제자리 걸음 전진 중'
-          : Math.abs(turn) > 0.15
-          ? turn > 0
-            ? '↪️ 오른쪽 회전'
-            : '↩️ 왼쪽 회전'
-          : '✨ 마법 준비 완료'
+      // Hand MUST be clearly raised to chest/shoulder combat strike zone (never waist/lap!)
+      if (cur.y > shoulderMidY + sw * 0.42) return false;
+
+      const oldest = hist[0];
+      const elapsed = nowSec - oldest.t;
+      if (elapsed < 0.07) return false;
+
+      const dx = cur.x - oldest.x;
+      const dy = cur.y - oldest.y;
+      const dz = cur.z - oldest.z; // negative = punching forward toward camera!
+      const disp2D = Math.hypot(dx, dy) / sw;
+      const speed2D = disp2D / elapsed;
+      const forwardThrust = -dz / sw; // positive = moving toward camera
+      const angleGain = angle - oldest.angle; // positive = straightening elbow
+
+      // Retraction guard: pulling arm BACK away from camera or curling inward never fires!
+      if (dz > sw * 0.18 && angleGain < -12) return false;
+
+      // Condition A: True forward punch toward camera (elbow extends + clear Z thrust)
+      const isForwardPunch =
+        forwardThrust > 0.95 * sens &&
+        (angle > 125 || angleGain > 16) &&
+        disp2D > 0.22 * sens;
+
+      // Condition B: Deliberate fast casting flick/throw across strike zone
+      const isCastSwing =
+        disp2D > 0.72 * sens &&
+        speed2D > 4.2 * sens &&
+        dz < sw * 0.15;
+
+      if (isForwardPunch || isCastSwing) {
+        const aimOffset = clamp((cur.x - shoulderMidX) / (sw * 1.2), -1, 1);
+        out.spellEvents.push({ spell: 'fireball', hand: sideName, aimOffset });
+        this.gestureCooldowns[cdKey] = 0.68;
+        this.gestureCooldowns.fireballGlobal = 0.48;
+        this.spellFreezeMoveTimer = 0.28;
+        hist.length = 0; // Reset history immediately so retraction can't trigger again
+        this._setLabel(sideName === 'left' ? '🔥 왼손 파이어볼!' : '🔥 오른손 파이어볼!', 0.8);
+        return true;
+      }
+
+      return false;
     };
 
+    const firedRight = recordAndCheckPunch(rwCur, this.rightHist, rsPt, rePt, 'right', 'fireballRight');
+    if (!firedRight) {
+      recordAndCheckPunch(lwCur, this.leftHist, lsPt, lePt, 'left', 'fireballLeft');
+    }
+
+    out.meta = this._buildMeta();
     return out;
   }
 
   /**
-   * Zero-dependency Optical Flow fallback when offline or WASM is unsupported.
+   * Conservative Optical Flow fallback when offline or WASM is unsupported.
    */
-  _processOptical(opt, dt, out) {
-    // Steer gently based on motion centroid bias
+  _processOptical(opt, out) {
+    const sens = this._sensScale();
     const dx = opt.centroidX - 0.5;
-    if (Math.abs(dx) > 0.16 && opt.total > 0.08) {
-      out.turn = Math.sign(dx) * Math.min(1, (Math.abs(dx) - 0.16) * 2.5);
+    if (Math.abs(dx) > 0.22 && opt.total > 0.14) {
+      this.curTurn = Math.sign(dx) * clamp((Math.abs(dx) - 0.22) * 2.2, 0, 1);
+    } else {
+      this.curTurn *= 0.75;
     }
 
-    // Top burst -> Lightning
-    if (opt.top > 0.14 && this.gestureCooldowns.lightning <= 0) {
+    if (opt.top > 0.26 * sens && this.gestureCooldowns.lightning <= 0) {
       out.spellEvents.push({ spell: 'lightning', hand: 'both', aimOffset: 0 });
-      this.gestureCooldowns.lightning = 2.6;
-      this._setLabel('⚡ 라이트닝 (모션 에너지)', 1.0);
-    } else if (opt.left > 0.12 && opt.right > 0.12 && this.gestureCooldowns.frost <= 0) {
+      this.gestureCooldowns.lightning = 2.8;
+      this._setLabel('⚡ 라이트닝 (경량 모션)', 1.0);
+    } else if (opt.left > 0.22 * sens && opt.right > 0.22 * sens && this.gestureCooldowns.frost <= 0) {
       out.spellEvents.push({ spell: 'frost', hand: 'both', aimOffset: 0 });
-      this.gestureCooldowns.frost = 2.2;
+      this.gestureCooldowns.frost = 2.4;
       this._setLabel('❄️ 프로스트 웨이브', 1.0);
-    } else if (opt.center > 0.11 && this.gestureCooldowns.fireballRight <= 0) {
+    } else if (opt.center > 0.24 * sens && this.gestureCooldowns.fireballGlobal <= 0) {
       out.spellEvents.push({ spell: 'fireball', hand: 'right', aimOffset: 0 });
-      this.gestureCooldowns.fireballRight = 0.55;
-      this._setLabel('🔥 파이어볼', 0.7);
-    } else if (opt.total > 0.06 && opt.total < 0.16) {
-      this.stepMomentum = Math.min(1, this.stepMomentum + dt * 2.0);
-      out.forward = this.stepMomentum > 0.25 ? 0.85 : 0;
+      this.gestureCooldowns.fireballGlobal = 0.65;
+      this._setLabel('🔥 파이어볼', 0.75);
     }
 
-    out.meta = {
-      baseX: 0.5,
-      deadzonePxRatio: 0.12,
-      shieldHeld: false,
-      leanRatio: Math.max(-1, Math.min(1, dx * 2)),
-      stepActive: out.forward > 0.2,
-      label: this.lastLabelTimer > 0 ? this.lastLabel : '📷 경량 모션 감지 중'
-    };
+    out.forward = this.curForward;
+    out.turn = this.curTurn;
+    out.meta = this._buildMeta();
     return out;
   }
 

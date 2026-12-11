@@ -195,69 +195,78 @@ html, body {
   color: var(--accent-cyan);
 }
 
-/* ---------- Steering Meter ---------- */
+/* ---------- Live 2D Body-Move Radar ---------- */
 #steer-meter {
   position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 74px);
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
+  right: 130px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
-  background: rgba(10, 10, 24, 0.72);
-  border: 1px solid rgba(120, 170, 255, 0.3);
-  border-radius: 99px;
-  padding: 4px 10px;
+  gap: 4px;
   z-index: 18;
   pointer-events: none;
 }
 
-.steer-arrow {
-  font-size: 10px;
-  color: var(--text-dim);
-}
-
-.steer-track {
+.body-radar {
   position: relative;
-  width: 84px;
-  height: 8px;
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 99px;
-  overflow: hidden;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: rgba(10, 10, 24, 0.76);
+  border: 1.5px solid rgba(120, 170, 255, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
-.steer-deadzone {
+.radar-deadzone {
   position: absolute;
-  left: 34%;
-  width: 32%;
-  top: 0;
-  bottom: 0;
-  background: rgba(56, 242, 255, 0.22);
-}
-
-.steer-needle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
   left: 50%;
-  width: 10px;
-  margin-left: -5px;
-  border-radius: 99px;
-  background: var(--accent-cyan);
-  box-shadow: 0 0 8px var(--accent-cyan);
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px dashed rgba(56, 242, 255, 0.55);
+  background: rgba(56, 242, 255, 0.08);
 }
+
+.radar-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--accent-cyan);
+  box-shadow: 0 0 10px var(--accent-cyan);
+  transition: left 0.06s linear, top 0.06s linear;
+}
+
+.radar-dir {
+  position: absolute;
+  font-size: 8px;
+  font-weight: 800;
+  color: rgba(210, 225, 255, 0.72);
+}
+.dir-up { top: 2px; left: 50%; transform: translateX(-50%); }
+.dir-dn { bottom: 2px; left: 50%; transform: translateX(-50%); }
+.dir-l { left: 4px; top: 50%; transform: translateY(-50%); }
+.dir-r { right: 4px; top: 50%; transform: translateY(-50%); }
 
 .step-pill {
   font-size: 10px;
   font-weight: 800;
-  padding: 2px 6px;
+  padding: 2px 8px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(12, 12, 28, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: var(--text-dim);
 }
 
 .step-pill.walking {
   background: rgba(74, 222, 128, 0.25);
+  border-color: rgba(74, 222, 128, 0.55);
   color: #4ade80;
 }
 
@@ -330,38 +339,52 @@ html, body {
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 
-/* ---------- Optional Touch D-Pad ---------- */
+/* ---------- Smooth Virtual Analog Thumb Joystick ---------- */
 #touch-dpad {
   position: absolute;
-  left: 12px;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
-  display: flex;
-  gap: 8px;
+  left: 16px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
   z-index: 22;
+  touch-action: none;
 }
 
-.pad-btn {
-  width: 50px;
-  height: 50px;
+.joystick-base {
+  position: relative;
+  width: 112px;
+  height: 112px;
   border-radius: 50%;
-  border: 1.5px solid rgba(145, 180, 255, 0.5);
-  background: rgba(14, 15, 34, 0.72);
-  color: #ffffff;
-  font-size: 20px;
-  font-weight: 800;
+  background: radial-gradient(circle, rgba(35, 26, 68, 0.62), rgba(10, 12, 28, 0.78));
+  border: 2px solid rgba(56, 242, 255, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(5px);
-  cursor: pointer;
+  touch-action: none;
 }
 
-.pad-btn.pad-fwd {
-  background: rgba(45, 28, 84, 0.78);
-  border-color: rgba(56, 242, 255, 0.65);
+.joystick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #93f9ff, #3b82f6 65%, #1e1b4b);
+  border: 2px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 14px rgba(56, 242, 255, 0.65);
+  pointer-events: none;
 }
 
-.pad-btn:active, .pad-btn.pressed {
-  transform: scale(0.92);
-  background: rgba(56, 242, 255, 0.35);
+.joy-lbl {
+  position: absolute;
+  font-size: 11px;
+  font-weight: 800;
+  color: rgba(190, 225, 255, 0.55);
+  pointer-events: none;
 }
+.joy-u { top: 6px; left: 50%; transform: translateX(-50%); }
+.joy-d { bottom: 6px; left: 50%; transform: translateX(-50%); }
+.joy-l { left: 8px; top: 50%; transform: translateY(-50%); }
+.joy-r { right: 8px; top: 50%; transform: translateY(-50%); }
 
 /* ---------- Bottom Spell Dock ---------- */
 #spell-dock {

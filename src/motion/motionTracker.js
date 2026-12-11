@@ -33,7 +33,8 @@ export class MotionTracker {
     this.lastVideoTime = -1;
     this.lastLandmarks = null;
     this.lastOptical = null;
-    this.detectIntervalMs = 38; // ~26 Hz pose tracking for smooth mobile thermal budget
+    this.lastSampleTimeMs = 0;
+    this.detectIntervalMs = 40; // ~25 Hz pose tracking for smooth mobile thermal budget
     this.lastDetectAt = 0;
 
     // Offscreen low-res canvas for Optical Flow fallback
@@ -118,9 +119,15 @@ export class MotionTracker {
       return null;
     }
 
+    let isNewFrame = false;
+    let poseDt = 0;
+
     if (nowMs - this.lastDetectAt >= this.detectIntervalMs && this.video.currentTime !== this.lastVideoTime) {
+      poseDt = this.lastSampleTimeMs > 0 ? Math.min(0.2, Math.max(0.02, (nowMs - this.lastSampleTimeMs) / 1000)) : 0.04;
+      this.lastSampleTimeMs = nowMs;
       this.lastDetectAt = nowMs;
       this.lastVideoTime = this.video.currentTime;
+      isNewFrame = true;
 
       if (this.mode === 'mediapipe' && this.poseLandmarker) {
         try {
@@ -141,6 +148,8 @@ export class MotionTracker {
 
     return {
       mode: this.mode,
+      isNewFrame,
+      poseDt,
       landmarks: this.lastLandmarks,
       optical: this.lastOptical
     };
