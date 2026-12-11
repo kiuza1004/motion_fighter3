@@ -76,40 +76,28 @@ export class MotionTracker {
 
     this.onStatus('AI 모션 엔진 로딩 중...');
 
-    // Load MediaPipe PoseLandmarker Lite (CPU delegate prioritized on iOS Safari for rock-solid stability)
+    // Load MediaPipe PoseLandmarker Lite on CPU(WASM) so Three.js WebGL owns the GPU cleanly
+    // with zero WebGL context contention or mobile Safari crashes.
     try {
       const visionModule = await import(MEDIAPIPE_BUNDLE_URL);
       const { FilesetResolver, PoseLandmarker } = visionModule;
       const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
 
-      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-      const delegateOrder = isIOS ? ['CPU'] : ['GPU', 'CPU'];
-
-      let created = null;
-      for (const delegate of delegateOrder) {
-        try {
-          created = await PoseLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: POSE_MODEL_URL,
-              delegate
-            },
-            runningMode: 'VIDEO',
-            numPoses: 1,
-            minPoseDetectionConfidence: 0.45,
-            minPosePresenceConfidence: 0.45,
-            minTrackingConfidence: 0.45
-          });
-          break;
-        } catch {
-          // Retry with next delegate
-        }
-      }
-
-      if (!created) throw new Error('PoseLandmarker creation failed');
+      const created = await PoseLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: POSE_MODEL_URL,
+          delegate: 'CPU'
+        },
+        runningMode: 'VIDEO',
+        numPoses: 1,
+        minPoseDetectionConfidence: 0.45,
+        minPosePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45
+      });
 
       this.poseLandmarker = created;
       this.mode = 'mediapipe';
-      this.onStatus('AI 포즈 트래킹 활성화');
+      this.onStatus('AI 포즈 트래킹 활성화 (CPU 전용 · 3D GPU 분리)');
       return { ok: true, mode: 'mediapipe' };
     } catch {
       // Fallback to zero-dependency Optical Flow if offline or WASM unsupported

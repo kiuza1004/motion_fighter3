@@ -14,6 +14,25 @@ function normalizeAngle(a) {
   return a;
 }
 
+/**
+ * Raycasts horizontally in 2D map space to find where an untargeted spell hits a city wall.
+ */
+function raycastWallEndpoint(ox, oy, angle, maxDist = 11.5) {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  const step = 0.14;
+  let dist = 0.5;
+  while (dist < maxDist) {
+    const px = ox + dx * dist;
+    const py = oy + dy * dist;
+    if (isWall(px, py)) {
+      return { x: ox + dx * Math.max(0.5, dist - step), y: oy + dy * Math.max(0.5, dist - step), dist };
+    }
+    dist += step;
+  }
+  return { x: ox + dx * maxDist, y: oy + dy * maxDist, dist: maxDist };
+}
+
 export class GameState {
   constructor(soundEngine, callbacks = {}) {
     this.sound = soundEngine;
@@ -65,6 +84,7 @@ export class GameState {
     this.monsters = [];
     this.projectiles = [];
     this.pickups = [];
+    this.explosions = [];
     this.lightningBolts = [];
     this.frostWaves = [];
     this.screenParticles = [];
@@ -74,13 +94,14 @@ export class GameState {
       spell: null,
       hand: 'right',
       timer: 0,
-      duration: 0.35
+      duration: 0.42
     };
     this.screenFlash = { r: 255, g: 140, b: 60, alpha: 0 };
     this.damageVignette = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
     this.crosshairLocked = false;
+    this.lockedMonsterId = null;
     this.objectivePos = { x: ENCOUNTER_ZONES[0].triggerX, y: ENCOUNTER_ZONES[0].triggerY };
     this.currentZoneName = '네온 진입로';
   }
@@ -88,26 +109,41 @@ export class GameState {
   start() {
     this.reset();
     this.status = 'playing';
-    this.onBanner('도시 정화 작전 개시!', '모션 마법으로 몬스터를 처치하세요');
+    this.onBanner('도시 정화 작전 개시!', '손끝에서 발사되는 모션 마법으로 몬스터를 처치하세요');
   }
 
   /**
-   * Main simulation tick.
-   * input = { forward: -1..1, turn: -1..1, shieldHeld: boolean, spellEvents: [...] }
+   * Computes exact 3D fingertip origin in world space (X=worldX, Y=height, Z=worldY)
+   * aligned precisely with the visible 1st-person 3D wizard gauntlet fingertip.
    */
+  getHandFingertip3D(hand = 'right') {
+    const p = this.player;
+    const fx = Math.cos(p.angle);
+    const fz = Math.sin(p.angle);
+    // Right vector in Three.js world space (X, Y, Z) where forward = (fx, 0, fz), up = (0, 1, 0)
+    const rx = -fz;
+    const rz = fx;
+    const side = hand === 'left' ? -1 : hand === 'center' ? 0 : 1;
+    const bob = Math.sin(p.walkPhase) * p.bobAmount * 0.05;
+
+    return {
+      x: p.x + fx * 0.86 + rx * (side * 0.27),
+      y: 1.32 + bob,
+      z: p.y + fz * 0.86 + rz * (side * 0.27)
+    };
+  }
+
   update(dt, input) {
     if (this.status !== 'playing') return;
 
     const clampedDt = Math.min(0.05, dt);
     this.time += clampedDt;
 
-    // 1. Cooldowns, Mana & Timers
     const p = this.player;
     p.cooldowns.fireball = Math.max(0, p.cooldowns.fireball - clampedDt);
     p.cooldowns.frost = Math.max(0, p.cooldowns.frost - clampedDt);
     p.cooldowns.lightning = Math.max(0, p.cooldowns.lightning - clampedDt);
 
-    // Shield state (consumes mana while active)
     if (input.shieldHeld && p.mana > 3) {
       p.shieldActive = true;
       p.mana = Math.max(0, p.mana - SPELL_CONFIG.shield.manaPerSec * clampedDt);
@@ -121,22 +157,21 @@ export class GameState {
       if (this.comboTimer <= 0) this.combo = 0;
     }
 
-    // Visual feedback decay
     if (this.castAnim.timer > 0) {
       this.castAnim.timer = Math.max(0, this.castAnim.timer - clampedDt);
     }
-    this.screenFlash.alpha = Math.max(0, this.screenFlash.alpha - clampedDt * 3.2);
+    this.screenFlash.alpha = Math.max(0, this.screenFlash.alpha - clampedDt * 3.0);
     this.damageVignette = Math.max(0, this.damageVignette - clampedDt * 2.4);
     this.shakeTime = Math.max(0, this.shakeTime - clampedDt);
 
-    // 2. Execute Spell Events
+    // 1. Spell events
     if (input.spellEvents && input.spellEvents.length > 0 && !p.shieldActive) {
       for (const ev of input.spellEvents) {
         this.castSpell(ev.spell, ev.hand || 'right', ev.aimOffset || 0);
       }
     }
 
-    // 3. Movement (Auto-Patrol vs Free Motion / Manual Override)
+    // 2. Movement
     const manualActive =
       Math.abs(input.manualForward || 0) > 0.05 || Math.abs(input.manualTurn || 0) > 0.05;
 
@@ -148,27 +183,22 @@ export class GameState {
       this._updateFreeMovement(clampedDt, fwd, turn);
     }
 
-    // 4. Encounter Zone Triggers & Clear Checks
+    // 3. Encounter zones, monsters, projectiles, pickups, VFX
     this._updateZones();
-
-    // 5. Update Monsters
     this._updateMonsters(clampedDt);
-
-    // 6. Update Projectiles & Pickups
     this._updateProjectiles(clampedDt);
     this._updatePickups(clampedDt);
-
-    // 7. Update Visual VFX Lists
     this._updateVfx(clampedDt);
 
-    // 8. Check crosshair lock on nearest visible enemy
-    this.crosshairLocked = Boolean(this._findAimedMonster(0.28, 10.5));
+    const aimed = this._findAimedMonster(0.32, 11.5);
+    this.crosshairLocked = Boolean(aimed);
+    this.lockedMonsterId = aimed ? aimed.id : null;
   }
 
   _updateFreeMovement(dt, forward, turn) {
     const p = this.player;
     const turnSpeed = 2.15;
-    const moveSpeed = 3.15;
+    const moveSpeed = 3.2;
 
     if (Math.abs(turn) > 0.01) {
       p.angle = normalizeAngle(p.angle + turn * turnSpeed * dt);
@@ -199,7 +229,6 @@ export class GameState {
     const p = this.player;
     const aliveMonsters = this.monsters.filter((m) => !m.dead);
 
-    // If enemies are actively fighting us, stop walking and smoothly face the closest threat
     if (aliveMonsters.length > 0) {
       let nearest = aliveMonsters[0];
       let bestDist = Infinity;
@@ -241,7 +270,6 @@ export class GameState {
     const diff = normalizeAngle(desiredAngle - p.angle);
     p.angle = normalizeAngle(p.angle + Math.sign(diff) * Math.min(Math.abs(diff), 2.6 * dt));
 
-    // Only walk briskly once mostly aligned with street direction
     const alignFactor = Math.max(0.25, Math.cos(diff));
     const speed = 2.65 * alignFactor;
     const step = Math.min(dist, speed * dt);
@@ -280,7 +308,7 @@ export class GameState {
           if (z.isBossZone) {
             this.onBanner(`⚠️ BOSS 출현: ${z.name}`, '아크데몬을 처치하여 도시를 해방하세요!');
           } else {
-            this.onBanner(`구역 진입: ${z.name}`, '몬스터 출현! 모션으로 마법을 시전하세요');
+            this.onBanner(`구역 진입: ${z.name}`, '몬스터 출현! 손끝에서 마법을 발사하세요');
           }
         }
       } else if (!z.cleared) {
@@ -288,7 +316,6 @@ export class GameState {
         if (!remaining) {
           z.cleared = true;
           this.sound.playZoneClear();
-          // Reward small heal on zone clear
           p.hp = Math.min(p.maxHp, p.hp + 18);
           this.onBanner(`✨ ${z.name} 정화 완료!`, '체력 +18 회복 · 다음 구역으로 전진하세요');
         }
@@ -301,7 +328,6 @@ export class GameState {
 
     this.objectivePos = nextObjective;
 
-    // Victory if all encounter zones are cleared
     if (this.zones.every((z) => z.cleared)) {
       this.status = 'victory';
       this.sound.playZoneClear();
@@ -327,35 +353,71 @@ export class GameState {
     this.castAnim = {
       spell: spellType,
       hand,
-      timer: 0.34,
-      duration: 0.34
+      timer: 0.42,
+      duration: 0.42
     };
 
     if (spellType === 'fireball') {
-      // Gentle smart aim assist toward nearest visible monster inside +/- 18 deg
-      let shotAngle = p.angle + aimOffset * 0.16;
-      const target = this._findAimedMonster(0.32, 12.0);
+      const start3D = this.getHandFingertip3D(hand);
+      const target = this._findAimedMonster(0.38, 12.5);
+      const side = hand === 'left' ? -1 : 1;
+      const fx = Math.cos(p.angle);
+      const fz = Math.sin(p.angle);
+      const rx = -fz;
+      const rz = fx;
+
+      let end3D;
+      let targetId = null;
       if (target) {
-        const targetAngle = Math.atan2(target.y - p.y, target.x - p.x);
-        const diff = normalizeAngle(targetAngle - p.angle);
-        shotAngle = p.angle + diff * 0.85;
+        targetId = target.id;
+        end3D = {
+          x: target.x,
+          y: 1.05 + (target.flyHeight || 0) * 1.6,
+          z: target.y
+        };
+      } else {
+        const shotAngle = p.angle + aimOffset * 0.14;
+        const wallHit = raycastWallEndpoint(p.x, p.y, shotAngle, 11.0);
+        end3D = { x: wallHit.x, y: 1.35, z: wallHit.y };
       }
+
+      const dist = Math.hypot(end3D.x - start3D.x, end3D.z - start3D.z);
+      // Dramatic sweeping arc outward from casting fingertip + elevated flame trajectory!
+      const curveSide = side * Math.min(1.15, 0.34 + dist * 0.16);
+      const arcLift = Math.min(1.15, 0.32 + dist * 0.11);
+      const ctrl3D = {
+        x: (start3D.x + end3D.x) * 0.5 + rx * curveSide,
+        y: Math.max(start3D.y, end3D.y) + arcLift,
+        z: (start3D.z + end3D.z) * 0.5 + rz * curveSide
+      };
+
+      // Cinematic readable flight (~5.4 tiles/sec) so the glowing arc from fingertip to monster really shines!
+      const duration = Math.max(0.36, Math.min(1.25, dist / 5.4));
 
       this.projectiles.push({
         fromPlayer: true,
+        curved: true,
+        kind: 'fireball',
         sprite: 'fireball',
-        x: p.x + Math.cos(shotAngle) * 0.45,
-        y: p.y + Math.sin(shotAngle) * 0.45,
-        vx: Math.cos(shotAngle) * cfg.speed,
-        vy: Math.sin(shotAngle) * cfg.speed,
+        hand,
+        targetId,
+        start: start3D,
+        ctrl: ctrl3D,
+        end: end3D,
+        x: start3D.x,
+        height: start3D.y,
+        y: start3D.z,
+        t: 0,
+        duration,
+        trail: [{ x: start3D.x, y: start3D.y, z: start3D.z }],
         damage: cfg.damage,
-        splashRadius: 0.72,
-        size: 0.36,
-        life: 2.2
+        splashRadius: 0.85,
+        size: 0.38,
+        life: duration + 0.2
       });
 
-      this._triggerFlash(255, 130, 40, 0.5);
-      this._spawnScreenBurst(0.5, 0.56, 'rgba(255, 160, 50, ALPHA)', 8);
+      this._triggerFlash(255, 130, 40, 0.45);
+      this._spawnScreenBurst(hand === 'left' ? 0.26 : 0.74, 0.72, 'rgba(255, 165, 50, ALPHA)', 10);
       this.sound.playFireball();
       return true;
     }
@@ -369,7 +431,7 @@ export class GameState {
         const dist = Math.hypot(dx, dy);
         if (dist > cfg.range) continue;
         const angDiff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.angle));
-        if (angDiff <= cfg.coneRad * 0.55 && hasLineOfSight(p.x, p.y, m.x, m.y)) {
+        if (angDiff <= cfg.coneRad * 0.58 && hasLineOfSight(p.x, p.y, m.x, m.y)) {
           hitMonsters.push(m);
         }
       }
@@ -377,11 +439,27 @@ export class GameState {
       for (const m of hitMonsters) {
         m.frozenTimer = 3.5;
         this._damageMonster(m, cfg.damage, '❄️ 빙결');
+        this.explosions.push({
+          x: m.x,
+          y: 1.0 + (m.flyHeight || 0),
+          z: m.y,
+          color: 0x63f2ff,
+          life: 0.48,
+          maxLife: 0.48,
+          radius: 1.0
+        });
       }
 
-      this.frostWaves.push({ life: 0.55, maxLife: 0.55 });
-      this._triggerFlash(80, 230, 255, 0.65);
-      this._spawnScreenBurst(0.5, 0.52, 'rgba(130, 245, 255, ALPHA)', 16);
+      this.frostWaves.push({
+        originX: p.x,
+        originZ: p.y,
+        angle: p.angle,
+        range: cfg.range,
+        life: 0.62,
+        maxLife: 0.62
+      });
+      this._triggerFlash(80, 230, 255, 0.62);
+      this._spawnScreenBurst(0.5, 0.56, 'rgba(130, 245, 255, ALPHA)', 16);
       this._triggerShake(0.18, 0.45);
       this.sound.playFrost();
       return true;
@@ -395,12 +473,20 @@ export class GameState {
         this._damageMonster(primary, cfg.damage, '⚡ 감전');
         primary.stunTimer = 1.3;
         chainIds.push(primary.id);
+        this.explosions.push({
+          x: primary.x,
+          y: 1.1 + (primary.flyHeight || 0),
+          z: primary.y,
+          color: 0x5ef6ff,
+          life: 0.42,
+          maxLife: 0.42,
+          radius: 1.1
+        });
 
-        // Chain up to 2 nearby monsters
         const others = this.monsters
           .filter((m) => !m.dead && m.id !== primary.id)
           .map((m) => ({ m, d: Math.hypot(m.x - primary.x, m.y - primary.y) }))
-          .filter((entry) => entry.d <= 4.5)
+          .filter((entry) => entry.d <= 4.8)
           .sort((a, b) => a.d - b.d)
           .slice(0, 2);
 
@@ -408,15 +494,29 @@ export class GameState {
           this._damageMonster(entry.m, cfg.chainDamage, '⚡ 연쇄');
           entry.m.stunTimer = 1.0;
           chainIds.push(entry.m.id);
+          this.explosions.push({
+            x: entry.m.x,
+            y: 1.05 + (entry.m.flyHeight || 0),
+            z: entry.m.y,
+            color: 0x5ef6ff,
+            life: 0.38,
+            maxLife: 0.38,
+            radius: 0.9
+          });
         }
       } else {
-        // Still strike dramatic thunderbolt down the center street!
         chainIds.push(0);
       }
 
-      this.lightningBolts.push({ targetIds: chainIds, life: 0.34, maxLife: 0.34 });
-      this._triggerFlash(160, 245, 255, 0.95);
-      this._triggerShake(0.28, 0.9);
+      const fallbackEnd = raycastWallEndpoint(p.x, p.y, p.angle, 8.5);
+      this.lightningBolts.push({
+        targetIds: chainIds,
+        fallbackPos: { x: fallbackEnd.x, y: 1.2, z: fallbackEnd.y },
+        life: 0.38,
+        maxLife: 0.38
+      });
+      this._triggerFlash(160, 245, 255, 0.92);
+      this._triggerShake(0.28, 0.85);
       this.sound.playLightning();
       return true;
     }
@@ -451,31 +551,43 @@ export class GameState {
   _damageMonster(monster, dmg, labelPrefix = '') {
     if (monster.dead) return;
     monster.hp -= dmg;
-    monster.hitFlash = 0.16;
+    monster.hitFlash = 0.22;
 
     const killed = monster.hp <= 0;
     this.sound.playHit(killed);
 
     this.floatingTexts.push({
       targetId: monster.id,
+      worldX: monster.x,
+      worldY: 1.7 + (monster.flyHeight || 0),
+      worldZ: monster.y,
       screenX: 0.5,
       screenY: 0.45,
       text: labelPrefix ? `${labelPrefix} -${dmg}` : `-${dmg}`,
       color: killed ? 'rgba(255, 224, 102, ALPHA)' : 'rgba(255, 255, 255, ALPHA)',
-      life: 0.75,
-      maxLife: 0.75
+      life: 0.82,
+      maxLife: 0.82
     });
 
     if (killed) {
       monster.dead = true;
-      monster.deathTimer = 0.45;
+      monster.deathTimer = 0.5;
       this.kills += 1;
       this.combo += 1;
       this.comboTimer = 4.5;
       const bonus = Math.round(monster.score * (1 + Math.min(2, (this.combo - 1) * 0.2)));
       this.score += bonus;
 
-      // Drop heal orb chance
+      this.explosions.push({
+        x: monster.x,
+        y: 1.0 + (monster.flyHeight || 0),
+        z: monster.y,
+        color: 0xff5a36,
+        life: 0.6,
+        maxLife: 0.6,
+        radius: monster.isBoss ? 2.2 : 1.3
+      });
+
       if (monster.type === 'golem' || monster.isBoss || Math.random() < 0.45) {
         this.pickups.push({
           x: monster.x,
@@ -509,7 +621,6 @@ export class GameState {
       const canSee = dist < 11.5 && hasLineOfSight(m.x, m.y, p.x, p.y);
 
       if (canSee) {
-        // Move toward preferred engagement distance + gentle lateral weave
         const nx = dx / Math.max(0.01, dist);
         const ny = dy / Math.max(0.01, dist);
         let moveX = 0;
@@ -523,7 +634,6 @@ export class GameState {
           moveY -= ny * 0.5;
         }
 
-        // Flying gargoyle & imp strafe lightly for lively DOOM combat
         if (m.type === 'gargoyle' || m.type === 'imp') {
           moveX += -ny * 0.45 * m.strafeDir;
           moveY += nx * 0.45 * m.strafeDir;
@@ -544,7 +654,6 @@ export class GameState {
           m.y = moved.y;
         }
 
-        // Attack telegraph & projectile firing
         if (m.telegraphTimer > 0) {
           m.telegraphTimer -= dt * slowFactor;
           if (m.telegraphTimer <= 0) {
@@ -555,7 +664,7 @@ export class GameState {
         } else {
           m.attackCooldown -= dt * slowFactor;
           if (m.attackCooldown <= 0 && dist < 9.5) {
-            m.telegraphTimer = 0.55; // Gives player clear visual cue to cross arms for Shield!
+            m.telegraphTimer = 0.58;
           }
         }
       }
@@ -566,19 +675,64 @@ export class GameState {
     const offsets = monster.isBoss ? [-0.16, 0, 0.16] : [0];
     for (const off of offsets) {
       const a = angleToPlayer + off;
+      const sx = monster.x + Math.cos(a) * 0.45;
+      const sy = monster.y + Math.sin(a) * 0.45;
+      const h = 1.15 + (monster.flyHeight || 0) * 1.4;
       this.projectiles.push({
         fromPlayer: false,
+        curved: false,
+        kind: 'enemyOrb',
         ownerId: monster.id,
         sprite: 'enemyOrb',
-        x: monster.x + Math.cos(a) * 0.45,
-        y: monster.y + Math.sin(a) * 0.45,
+        x: sx,
+        y: sy,
+        height: h,
         vx: Math.cos(a) * monster.projectileSpeed,
         vy: Math.sin(a) * monster.projectileSpeed,
+        trail: [{ x: sx, y: h, z: sy }],
         damage: monster.projectileDamage,
-        size: monster.isBoss ? 0.42 : 0.32,
+        size: monster.isBoss ? 0.44 : 0.34,
         life: 3.4
       });
     }
+  }
+
+  _spawnReflectedBolt(attacker) {
+    const start3D = this.getHandFingertip3D('center');
+    const end3D = {
+      x: attacker.x,
+      y: 1.1 + (attacker.flyHeight || 0) * 1.5,
+      z: attacker.y
+    };
+    const dist = Math.hypot(end3D.x - start3D.x, end3D.z - start3D.z);
+    const ctrl3D = {
+      x: (start3D.x + end3D.x) * 0.5,
+      y: Math.max(start3D.y, end3D.y) + 0.75,
+      z: (start3D.z + end3D.z) * 0.5
+    };
+    const duration = Math.max(0.26, Math.min(0.8, dist / 8.0));
+
+    this.projectiles.push({
+      fromPlayer: true,
+      curved: true,
+      kind: 'reflect',
+      sprite: 'frost',
+      hand: 'center',
+      targetId: attacker.id,
+      start: start3D,
+      ctrl: ctrl3D,
+      end: end3D,
+      x: start3D.x,
+      height: start3D.y,
+      y: start3D.z,
+      t: 0,
+      duration,
+      trail: [{ x: start3D.x, y: start3D.y, z: start3D.z }],
+      damage: SPELL_CONFIG.shield.reflectDamage,
+      splashRadius: 0.6,
+      size: 0.34,
+      life: duration + 0.15
+    });
   }
 
   _updateProjectiles(dt) {
@@ -589,74 +743,138 @@ export class GameState {
       proj.life -= dt;
       if (proj.life <= 0) continue;
 
-      proj.x += proj.vx * dt;
-      proj.y += proj.vy * dt;
-
-      if (isWall(proj.x, proj.y)) {
-        if (proj.fromPlayer) {
-          this._spawnScreenBurst(0.5, 0.5, 'rgba(255, 130, 50, ALPHA)', 5);
+      if (proj.curved) {
+        // Track live target position gently as the curved fireball flies toward them!
+        if (proj.targetId) {
+          const liveTarget = this.monsters.find((m) => m.id === proj.targetId && !m.dead);
+          if (liveTarget) {
+            proj.end.x = liveTarget.x;
+            proj.end.y = 1.05 + (liveTarget.flyHeight || 0) * 1.6;
+            proj.end.z = liveTarget.y;
+          }
         }
-        continue;
-      }
 
-      if (proj.fromPlayer) {
-        let hitSomething = false;
+        proj.t = Math.min(1, proj.t + dt / proj.duration);
+        const u = 1 - proj.t;
+        const bx = u * u * proj.start.x + 2 * u * proj.t * proj.ctrl.x + proj.t * proj.t * proj.end.x;
+        const by = u * u * proj.start.y + 2 * u * proj.t * proj.ctrl.y + proj.t * proj.t * proj.end.y;
+        const bz = u * u * proj.start.z + 2 * u * proj.t * proj.ctrl.z + proj.t * proj.t * proj.end.z;
+
+        proj.x = bx;
+        proj.height = by;
+        proj.y = bz;
+        proj.trail.push({ x: bx, y: by, z: bz });
+        if (proj.trail.length > 18) proj.trail.shift();
+
+        // Check mid-flight collision with any monster along the path
+        let hitMonster = null;
         for (const m of this.monsters) {
           if (m.dead) continue;
           const dist = Math.hypot(m.x - proj.x, m.y - proj.y);
-          if (dist <= m.radius + 0.36) {
-            hitSomething = true;
-            this._damageMonster(m, proj.damage);
-            // Apply mild splash to adjacent enemies
+          if (dist <= m.radius + 0.42 && proj.t > 0.12) {
+            hitMonster = m;
+            break;
+          }
+        }
+
+        const wallBlocked = proj.t > 0.15 && isWall(proj.x, proj.y);
+        if (hitMonster || proj.t >= 1 || wallBlocked) {
+          // Detonate curved fireball with 3D explosion & splash!
+          const expColor = proj.kind === 'reflect' ? 0x38f2ff : 0xff7b29;
+          this.explosions.push({
+            x: proj.x,
+            y: proj.height,
+            z: proj.y,
+            color: expColor,
+            life: 0.48,
+            maxLife: 0.48,
+            radius: 1.15
+          });
+
+          if (hitMonster) {
+            const prefix = proj.kind === 'reflect' ? '🛡️ 반사' : '🔥';
+            this._damageMonster(hitMonster, proj.damage, prefix);
             for (const other of this.monsters) {
-              if (other.dead || other.id === m.id) continue;
+              if (other.dead || other.id === hitMonster.id) continue;
               if (Math.hypot(other.x - proj.x, other.y - proj.y) <= proj.splashRadius) {
                 this._damageMonster(other, Math.round(proj.damage * 0.45));
               }
             }
-            this._triggerShake(0.12, 0.35);
-            break;
-          }
-        }
-        if (!hitSomething) survivors.push(proj);
-      } else {
-        // Enemy projectile hitting player
-        const dist = Math.hypot(proj.x - p.x, proj.y - p.y);
-        if (dist < 0.48) {
-          if (p.shieldActive) {
-            // Perfect Shield Block + Arcane Reflect!
-            this.sound.playShieldBlock();
-            this._triggerFlash(80, 245, 255, 0.6);
-            this.floatingTexts.push({
-              screenX: 0.5,
-              screenY: 0.42,
-              text: '🛡️ 완벽 방어 + 반사!',
-              color: 'rgba(110, 245, 255, ALPHA)',
-              life: 0.85,
-              maxLife: 0.85
-            });
-            const attacker = this.monsters.find((m) => m.id === proj.ownerId && !m.dead);
-            if (attacker) {
-              this._damageMonster(attacker, SPELL_CONFIG.shield.reflectDamage, '🛡️ 반사');
-            }
+            this._triggerShake(0.14, 0.42);
+            this._triggerFlash(255, 115, 35, 0.35);
           } else {
-            p.hp = Math.max(0, p.hp - proj.damage);
-            this.damageVignette = 1.0;
-            this._triggerShake(0.22, 0.75);
-            this.sound.playPlayerHurt();
-            if (p.hp <= 0) {
-              this.status = 'gameover';
-              this.onGameOver({
-                score: this.score,
-                kills: this.kills,
-                time: this.time
-              });
+            // Check splash near end point even if enemy dodged slightly
+            let splashed = false;
+            for (const m of this.monsters) {
+              if (m.dead) continue;
+              if (Math.hypot(m.x - proj.x, m.y - proj.y) <= proj.splashRadius + m.radius) {
+                this._damageMonster(m, proj.damage, proj.kind === 'reflect' ? '🛡️ 반사' : '🔥');
+                splashed = true;
+              }
             }
+            if (splashed) this._triggerShake(0.14, 0.38);
           }
           continue;
         }
+
         survivors.push(proj);
+        continue;
       }
+
+      // Linear enemy projectiles
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+      proj.trail.push({ x: proj.x, y: proj.height, z: proj.y });
+      if (proj.trail.length > 12) proj.trail.shift();
+
+      if (isWall(proj.x, proj.y)) {
+        this.explosions.push({
+          x: proj.x,
+          y: proj.height,
+          z: proj.y,
+          color: 0xff2e97,
+          life: 0.3,
+          maxLife: 0.3,
+          radius: 0.65
+        });
+        continue;
+      }
+
+      const dist = Math.hypot(proj.x - p.x, proj.y - p.y);
+      if (dist < 0.52) {
+        if (p.shieldActive) {
+          this.sound.playShieldBlock();
+          this._triggerFlash(80, 245, 255, 0.6);
+          this.floatingTexts.push({
+            screenX: 0.5,
+            screenY: 0.42,
+            text: '🛡️ 완벽 방어 + 반사탄!',
+            color: 'rgba(110, 245, 255, ALPHA)',
+            life: 0.85,
+            maxLife: 0.85
+          });
+          const attacker = this.monsters.find((m) => m.id === proj.ownerId && !m.dead);
+          if (attacker) {
+            this._spawnReflectedBolt(attacker);
+          }
+        } else {
+          p.hp = Math.max(0, p.hp - proj.damage);
+          this.damageVignette = 1.0;
+          this._triggerShake(0.22, 0.75);
+          this.sound.playPlayerHurt();
+          if (p.hp <= 0) {
+            this.status = 'gameover';
+            this.onGameOver({
+              score: this.score,
+              kills: this.kills,
+              time: this.time
+            });
+          }
+        }
+        continue;
+      }
+
+      survivors.push(proj);
     }
 
     this.projectiles = survivors;
@@ -670,8 +888,7 @@ export class GameState {
       const dy = p.y - orb.y;
       const dist = Math.hypot(dx, dy);
 
-      // Gentle magnetic pull within 2.5 tiles
-      if (dist < 2.5 && dist > 0.01) {
+      if (dist < 2.6 && dist > 0.01) {
         orb.x += (dx / dist) * 2.8 * dt;
         orb.y += (dy / dist) * 2.8 * dt;
       }
@@ -695,6 +912,10 @@ export class GameState {
   }
 
   _updateVfx(dt) {
+    this.explosions = this.explosions
+      .map((e) => ({ ...e, life: e.life - dt }))
+      .filter((e) => e.life > 0);
+
     this.lightningBolts = this.lightningBolts
       .map((b) => ({ ...b, life: b.life - dt }))
       .filter((b) => b.life > 0);

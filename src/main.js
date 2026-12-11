@@ -1,5 +1,6 @@
 import { SoundEngine } from './audio/soundEngine.js';
 import { DoomRaycaster } from './engine/raycaster.js';
+import { Scene3DRenderer } from './engine/scene3d.js';
 import { createAssetPack } from './engine/textures.js';
 import { GameState } from './game/gameState.js';
 import { GestureEngine } from './motion/gestureEngine.js';
@@ -9,6 +10,7 @@ class MotionFighterApp {
   constructor() {
     this.dom = {
       canvas: document.getElementById('game-canvas'),
+      hudCanvas: document.getElementById('hud-canvas'),
       video: document.getElementById('camera-video'),
       pipWrap: document.getElementById('camera-pip'),
       pipCanvas: document.getElementById('pip-canvas'),
@@ -66,8 +68,15 @@ class MotionFighterApp {
     };
 
     this.sound = new SoundEngine();
-    this.assets = createAssetPack();
-    this.raycaster = new DoomRaycaster(this.dom.canvas, this.assets);
+    // Primary: Ultra-lean Three.js r152 3D City + Photorealistic Monster Sprites
+    // Fallback: Pure Canvas 2D DoomRaycaster if WebGL is unsupported on a legacy device
+    try {
+      this.renderer = new Scene3DRenderer(this.dom.canvas, this.dom.hudCanvas);
+    } catch {
+      this.dom.hudCanvas.classList.add('hidden');
+      this.dom.canvas.style.imageRendering = 'pixelated';
+      this.renderer = new DoomRaycaster(this.dom.canvas, createAssetPack());
+    }
     this.tracker = new MotionTracker(this.dom.video, this.dom.pipCanvas, (msg) => {
       this.dom.initStatus.textContent = msg;
     });
@@ -84,6 +93,7 @@ class MotionFighterApp {
     this.paused = false;
     this.dpadVisible = false;
     this.bannerTimer = 0;
+    this.nextManualHand = 'right';
 
     // Keyboard & Touch manual controls
     this.keys = new Set();
@@ -100,7 +110,7 @@ class MotionFighterApp {
   }
 
   _bindEvents() {
-    window.addEventListener('resize', () => this.raycaster.resize());
+    window.addEventListener('resize', () => this.renderer.resize());
 
     // Lobby mode selector
     this.dom.modeMotionBtn.addEventListener('click', () => this._selectLobbyMode('motion'));
@@ -205,7 +215,8 @@ class MotionFighterApp {
         btn.addEventListener('pointerdown', (e) => {
           e.preventDefault();
           this.sound.unlock();
-          this.queuedManualSpells.push({ spell, hand: 'right', aimOffset: 0 });
+          const hand = spell === 'fireball' ? this._takeManualHand() : 'both';
+          this.queuedManualSpells.push({ spell, hand, aimOffset: 0 });
         });
       }
     }
@@ -218,7 +229,7 @@ class MotionFighterApp {
       this.sound.unlock();
       if (code === 'Digit1' || code === 'Space') {
         e.preventDefault();
-        this.queuedManualSpells.push({ spell: 'fireball', hand: 'right', aimOffset: 0 });
+        this.queuedManualSpells.push({ spell: 'fireball', hand: this._takeManualHand(), aimOffset: 0 });
       } else if (code === 'Digit2') {
         this.queuedManualSpells.push({ spell: 'frost', hand: 'both', aimOffset: 0 });
       } else if (code === 'Digit3') {
@@ -422,8 +433,14 @@ class MotionFighterApp {
       }
     }
 
-    this.raycaster.render(this.state);
+    this.renderer.render(this.state);
     requestAnimationFrame(this._loop);
+  }
+
+  _takeManualHand() {
+    const h = this.nextManualHand;
+    this.nextManualHand = h === 'right' ? 'left' : 'right';
+    return h;
   }
 }
 
