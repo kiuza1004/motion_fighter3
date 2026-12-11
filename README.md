@@ -1,4 +1,4 @@
-# Arcane Doom · Motion Fighter 3 (`v1.7.0`)
+# Arcane Doom · Motion Fighter 3 (`v1.7.1`)
 
 모바일 전면 카메라 기반 **1인칭 3D 모션캡쳐 마법 액션 웹게임**입니다.  
 별도 빌드나 서버 비용 없이 **GitHub Pages (HTTPS)** 에서 바로 실행됩니다.

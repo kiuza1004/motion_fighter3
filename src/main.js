@@ -1,12 +1,12 @@
-import { SoundEngine } from './audio/soundEngine.js?v=1.7.0';
-import { STAGES, getActiveStage } from './engine/cityMap.js?v=1.7.0';
-import { DoomRaycaster } from './engine/raycaster.js?v=1.7.0';
-import { Scene3DRenderer } from './engine/scene3d.js?v=1.7.0';
-import { createAssetPack } from './engine/textures.js?v=1.7.0';
-import { GameState } from './game/gameState.js?v=1.7.0';
-import { GestureEngine } from './motion/gestureEngine.js?v=1.7.0';
-import { MotionTracker } from './motion/motionTracker.js?v=1.7.0';
-import { APP_VERSION, BUILD_DATE, RELEASE_NOTES } from './version.js?v=1.7.0';
+import { SoundEngine } from './audio/soundEngine.js?v=1.7.1';
+import { STAGES, getActiveStage } from './engine/cityMap.js?v=1.7.1';
+import { DoomRaycaster } from './engine/raycaster.js?v=1.7.1';
+import { Scene3DRenderer } from './engine/scene3d.js?v=1.7.1';
+import { createAssetPack } from './engine/textures.js?v=1.7.1';
+import { GameState } from './game/gameState.js?v=1.7.1';
+import { GestureEngine } from './motion/gestureEngine.js?v=1.7.1';
+import { MotionTracker } from './motion/motionTracker.js?v=1.7.1';
+import { APP_VERSION, BUILD_DATE, RELEASE_NOTES } from './version.js?v=1.7.1';
 
 const SETTINGS_STORAGE_KEY = 'mf3_motion_settings_v1';
 const SENS_PRESETS = {
@@ -21,7 +21,7 @@ class MotionFighterApp {
       canvas: document.getElementById('game-canvas'),
       hudCanvas: document.getElementById('hud-canvas'),
       video: document.getElementById('camera-video'),
-      pipWrap: document.getElementById('camera-pip'),
+      cameraPip: document.getElementById('camera-pip'),
       pipCanvas: document.getElementById('pip-canvas'),
       attackMeterFill: document.getElementById('attack-meter-fill'),
       motionStatus: document.getElementById('motion-status-pill'),
@@ -646,15 +646,18 @@ class MotionFighterApp {
   }
 
   _showHud(visible) {
-    this.dom.hudTop.classList.toggle('hidden', !visible);
-    this.dom.hudVersion.classList.toggle('hidden', !visible);
-    this.dom.spellDock.classList.toggle('hidden', !visible);
-    this.dom.cameraPip.classList.toggle('hidden', !(visible && this.cameraEnabled));
-    this.dom.btnCalibrate.classList.toggle('hidden', !this.cameraEnabled);
-    this.dom.btnSens.classList.toggle('hidden', !visible);
-    this.dom.touchDpad.classList.toggle('hidden', !(visible && this.dpadVisible));
-    this.dom.steerMeter.classList.toggle(
-      'hidden',
+    const toggle = (el, hide) => {
+      if (el) el.classList.toggle('hidden', hide);
+    };
+    toggle(this.dom.hudTop, !visible);
+    toggle(this.dom.hudVersion, !visible);
+    toggle(this.dom.spellDock, !visible);
+    toggle(this.dom.cameraPip, !(visible && this.cameraEnabled));
+    toggle(this.dom.btnCalibrate, !this.cameraEnabled);
+    toggle(this.dom.btnSens, !visible);
+    toggle(this.dom.touchDpad, !(visible && this.dpadVisible));
+    toggle(
+      this.dom.steerMeter,
       !(visible && this.cameraEnabled && this.state.movementMode === 'motion')
     );
   }

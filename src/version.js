@@ -3,11 +3,19 @@
  * Keep synchronized with version.json and CHANGELOG.md on every release.
  */
 
-export const APP_VERSION = 'v1.7.0';
-export const BUILD_TAG = '1.7.0';
+export const APP_VERSION = 'v1.7.1';
+export const BUILD_TAG = '1.7.1';
 export const BUILD_DATE = '2026-12-12';
 
 export const RELEASE_NOTES = [
+  {
+    version: 'v1.7.1',
+    date: '2026-12-12',
+    items: [
+      '치명적 버그 수정: _showHud() 내부 this.dom.cameraPip 오타(TypeError) 수정',
+      '🏠 메인 화면 복귀 버튼, 카메라 PiP(공격 게이지), 2D 바디 레이더, 좌하단 360° 조이스틱 모두 정상 표시 및 작동 확인 (실제 Chrome 모바일 E2E 테스트 검증)'
+    ]
+  },
   {
     version: 'v1.7.0',
     date: '2026-12-12',

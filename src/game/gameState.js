@@ -4,8 +4,8 @@ import {
   hasLineOfSight,
   moveWithSlide,
   setActiveStage
-} from '../engine/cityMap.js?v=1.7.0';
-import { SPELL_CONFIG, createMonster } from './entities.js?v=1.7.0';
+} from '../engine/cityMap.js?v=1.7.1';
+import { SPELL_CONFIG, createMonster } from './entities.js?v=1.7.1';
 
 function normalizeAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
