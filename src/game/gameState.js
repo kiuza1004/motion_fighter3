@@ -1,10 +1,9 @@
 import {
-  ENCOUNTER_ZONES,
-  PATROL_WAYPOINTS,
-  PLAYER_START,
+  blocksSight,
+  getActiveStage,
   hasLineOfSight,
-  isWall,
-  moveWithSlide
+  moveWithSlide,
+  setActiveStage
 } from '../engine/cityMap.js';
 import { SPELL_CONFIG, createMonster } from './entities.js';
 
@@ -15,7 +14,8 @@ function normalizeAngle(a) {
 }
 
 /**
- * Raycasts horizontally in 2D map space to find where an untargeted spell hits a city wall.
+ * Raycasts horizontally in 2D map space to find where an untargeted spell hits an opaque wall.
+ * Passes cleanly over river water (9) and low cover (4).
  */
 function raycastWallEndpoint(ox, oy, angle, maxDist = 11.5) {
   const dx = Math.cos(angle);
@@ -25,7 +25,7 @@ function raycastWallEndpoint(ox, oy, angle, maxDist = 11.5) {
   while (dist < maxDist) {
     const px = ox + dx * dist;
     const py = oy + dy * dist;
-    if (isWall(px, py)) {
+    if (blocksSight(px, py)) {
       return { x: ox + dx * Math.max(0.5, dist - step), y: oy + dy * Math.max(0.5, dist - step), dist };
     }
     dist += step;
@@ -47,7 +47,15 @@ export class GameState {
     this.movementMode = mode === 'auto' ? 'auto' : 'motion';
   }
 
+  setStage(stageId) {
+    setActiveStage(stageId);
+    this.reset();
+    return getActiveStage();
+  }
+
   reset() {
+    const stage = getActiveStage();
+    this.stage = stage;
     this.status = 'ready'; // 'ready' | 'playing' | 'victory' | 'gameover'
     this.time = 0;
     this.score = 0;
@@ -56,9 +64,9 @@ export class GameState {
     this.comboTimer = 0;
 
     this.player = {
-      x: PLAYER_START.x,
-      y: PLAYER_START.y,
-      angle: PLAYER_START.angle,
+      x: stage.start.x,
+      y: stage.start.y,
+      angle: stage.start.angle,
       hp: 100,
       maxHp: 100,
       mana: 100,
@@ -74,7 +82,7 @@ export class GameState {
       }
     };
 
-    this.zones = ENCOUNTER_ZONES.map((z) => ({
+    this.zones = stage.zones.map((z) => ({
       ...z,
       triggered: false,
       cleared: false
@@ -102,14 +110,14 @@ export class GameState {
     this.shakeIntensity = 0;
     this.crosshairLocked = false;
     this.lockedMonsterId = null;
-    this.objectivePos = { x: ENCOUNTER_ZONES[0].triggerX, y: ENCOUNTER_ZONES[0].triggerY };
-    this.currentZoneName = '네온 진입로';
+    this.objectivePos = { x: stage.zones[0].triggerX, y: stage.zones[0].triggerY };
+    this.currentZoneName = stage.zones[0].name;
   }
 
   start() {
     this.reset();
     this.status = 'playing';
-    this.onBanner('도시 정화 작전 개시!', '손끝에서 발사되는 모션 마법으로 몬스터를 처치하세요');
+    this.onBanner(`${this.stage.icon} ${this.stage.name} 진입!`, '손끝에서 발사되는 모션 마법으로 몬스터를 처치하세요');
   }
 
   /**
@@ -246,12 +254,13 @@ export class GameState {
       return;
     }
 
-    if (this.patrolIndex >= PATROL_WAYPOINTS.length) {
+    const waypoints = this.stage.waypoints;
+    if (this.patrolIndex >= waypoints.length) {
       p.bobAmount = Math.max(0, p.bobAmount - dt * 4);
       return;
     }
 
-    const wp = PATROL_WAYPOINTS[this.patrolIndex];
+    const wp = waypoints[this.patrolIndex];
     const dx = wp.x - p.x;
     const dy = wp.y - p.y;
     const dist = Math.hypot(dx, dy);
@@ -777,7 +786,7 @@ export class GameState {
           }
         }
 
-        const wallBlocked = proj.t > 0.15 && isWall(proj.x, proj.y);
+        const wallBlocked = proj.t > 0.15 && blocksSight(proj.x, proj.y);
         if (hitMonster || proj.t >= 1 || wallBlocked) {
           // Detonate curved fireball with 3D explosion & splash!
           const expColor = proj.kind === 'reflect' ? 0x38f2ff : 0xff7b29;
@@ -827,7 +836,7 @@ export class GameState {
       proj.trail.push({ x: proj.x, y: proj.height, z: proj.y });
       if (proj.trail.length > 12) proj.trail.shift();
 
-      if (isWall(proj.x, proj.y)) {
+      if (blocksSight(proj.x, proj.y)) {
         this.explosions.push({
           x: proj.x,
           y: proj.height,

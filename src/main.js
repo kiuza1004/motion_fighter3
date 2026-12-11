@@ -1,4 +1,5 @@
 import { SoundEngine } from './audio/soundEngine.js';
+import { STAGES, getActiveStage } from './engine/cityMap.js';
 import { DoomRaycaster } from './engine/raycaster.js';
 import { Scene3DRenderer } from './engine/scene3d.js';
 import { createAssetPack } from './engine/textures.js';
@@ -38,7 +39,11 @@ class MotionFighterApp {
 
       overlayStart: document.getElementById('overlay-start'),
       overlayHelp: document.getElementById('overlay-help'),
+      overlayStages: document.getElementById('overlay-stages'),
       overlayResult: document.getElementById('overlay-result'),
+      lobbyStageGrid: document.getElementById('lobby-stage-grid'),
+      lobbyStageDesc: document.getElementById('lobby-stage-desc'),
+      modalStageList: document.getElementById('modal-stage-list'),
       initStatus: document.getElementById('init-status'),
 
       modeMotionBtn: document.getElementById('select-mode-motion'),
@@ -46,6 +51,8 @@ class MotionFighterApp {
       btnStartCamera: document.getElementById('btn-start-camera'),
       btnStartNoCam: document.getElementById('btn-start-nocam'),
 
+      btnStageModal: document.getElementById('btn-stage-modal'),
+      btnCloseStages: document.getElementById('btn-close-stages'),
       btnModeSwitch: document.getElementById('btn-mode-switch'),
       btnSens: document.getElementById('btn-sens'),
       btnCalibrate: document.getElementById('btn-calibrate'),
@@ -54,6 +61,7 @@ class MotionFighterApp {
       btnHelp: document.getElementById('btn-help'),
       btnCloseHelp: document.getElementById('btn-close-help'),
 
+      btnNextStage: document.getElementById('btn-next-stage'),
       btnRestart: document.getElementById('btn-restart'),
       btnBackLobby: document.getElementById('btn-back-lobby'),
       resultBadge: document.getElementById('result-badge'),
@@ -88,6 +96,7 @@ class MotionFighterApp {
       onGameOver: (stats) => this.showResult(false, stats)
     });
 
+    this.selectedStageId = STAGES[0].id;
     this.selectedMode = 'motion';
     this.cameraEnabled = false;
     this.paused = false;
@@ -101,6 +110,7 @@ class MotionFighterApp {
     this.manualShieldHeld = false;
     this.queuedManualSpells = [];
 
+    this._renderStageSelectors();
     this._bindEvents();
     this._lastFrameMs = performance.now();
 
@@ -119,6 +129,18 @@ class MotionFighterApp {
     // Start buttons
     this.dom.btnStartCamera.addEventListener('click', () => this.startGame(true));
     this.dom.btnStartNoCam.addEventListener('click', () => this.startGame(false));
+
+    // In-game Stage Travel modal
+    this.dom.btnStageModal.addEventListener('click', () => {
+      this.paused = true;
+      this._renderStageSelectors();
+      this.dom.overlayStages.classList.remove('hidden');
+    });
+
+    this.dom.btnCloseStages.addEventListener('click', () => {
+      this.paused = false;
+      this.dom.overlayStages.classList.add('hidden');
+    });
 
     // In-game HUD actions
     this.dom.btnModeSwitch.addEventListener('click', () => {
@@ -175,6 +197,13 @@ class MotionFighterApp {
     });
 
     // Result actions
+    this.dom.btnNextStage.addEventListener('click', () => {
+      const idx = STAGES.findIndex((s) => s.id === this.selectedStageId);
+      const next = STAGES[(idx + 1) % STAGES.length];
+      this.dom.overlayResult.classList.add('hidden');
+      this.travelToStage(next.id, true);
+    });
+
     this.dom.btnRestart.addEventListener('click', () => {
       this.dom.overlayResult.classList.add('hidden');
       this.gestures.requestRecalibrate();
@@ -290,6 +319,58 @@ class MotionFighterApp {
     });
   }
 
+  _renderStageSelectors() {
+    // 1. Lobby 5-stage pill selector (clicking immediately previews live 3D world behind lobby!)
+    this.dom.lobbyStageGrid.innerHTML = '';
+    for (const st of STAGES) {
+      const btn = document.createElement('button');
+      btn.className = `stage-pill${st.id === this.selectedStageId ? ' active' : ''}`;
+      btn.innerHTML = `<span class="st-icon">${st.icon}</span><span class="st-name">${st.shortName}</span>`;
+      btn.addEventListener('click', () => {
+        this.travelToStage(st.id, false);
+      });
+      this.dom.lobbyStageGrid.appendChild(btn);
+    }
+
+    const active = STAGES.find((s) => s.id === this.selectedStageId) || STAGES[0];
+    this.dom.lobbyStageDesc.textContent = `${active.icon} ${active.name} — ${active.description}`;
+
+    // 2. In-game Travel Modal list
+    this.dom.modalStageList.innerHTML = '';
+    for (const st of STAGES) {
+      const row = document.createElement('button');
+      row.className = `stage-row-btn${st.id === this.selectedStageId ? ' active' : ''}`;
+      row.innerHTML = `
+        <span class="stage-row-icon">${st.icon}</span>
+        <span class="stage-row-info">
+          <b>${st.name}${st.id === this.selectedStageId ? ' (현재 지역)' : ''}</b>
+          <small>${st.description}</small>
+        </span>
+      `;
+      row.addEventListener('click', () => {
+        this.paused = false;
+        this.dom.overlayStages.classList.add('hidden');
+        this.travelToStage(st.id, true);
+      });
+      this.dom.modalStageList.appendChild(row);
+    }
+  }
+
+  travelToStage(stageId, startPlaying = false) {
+    this.selectedStageId = stageId;
+    const stage = this.state.setStage(stageId);
+    this.renderer.loadStage(stage);
+    this._renderStageSelectors();
+    this.dom.btnStageModal.textContent = `${stage.icon} ${stage.shortName}`;
+
+    if (startPlaying) {
+      this.gestures.requestRecalibrate();
+      this.state.start();
+      this._showHud(true);
+      this._syncModeUi();
+    }
+  }
+
   _selectLobbyMode(mode) {
     this.selectedMode = mode;
     this.dom.modeMotionBtn.classList.toggle('active', mode === 'motion');
@@ -315,6 +396,9 @@ class MotionFighterApp {
     }
 
     this.gestures.reset();
+    const stage = this.state.setStage(this.selectedStageId);
+    this.renderer.loadStage(stage);
+    this.dom.btnStageModal.textContent = `${stage.icon} ${stage.shortName}`;
     this.dom.overlayStart.classList.add('hidden');
     this.dom.overlayResult.classList.add('hidden');
     this.state.start();
@@ -353,11 +437,16 @@ class MotionFighterApp {
   }
 
   showResult(isVictory, stats) {
-    this.dom.resultBadge.textContent = isVictory ? 'CITY LIBERATED' : 'DEFEATED';
-    this.dom.resultTitle.textContent = isVictory ? '✨ 도시 정화 완료!' : '💀 전투 불능';
+    const cur = getActiveStage();
+    const idx = STAGES.findIndex((s) => s.id === cur.id);
+    const next = STAGES[(idx + 1) % STAGES.length];
+    this.dom.resultBadge.textContent = isVictory ? `${cur.badge} CLEARED` : 'DEFEATED';
+    this.dom.resultTitle.textContent = isVictory ? `✨ ${cur.name} 정화 완료!` : '💀 전투 불능';
     this.dom.resultSub.textContent = isVictory
-      ? '모션 마법으로 아크데몬과 도시의 모든 몬스터를 물리쳤습니다!'
+      ? `${cur.name}의 모든 몬스터와 보스를 물리쳤습니다!`
       : '양팔을 X자로 교차하는 아케인 실드로 몬스터의 탄환을 방어해 보세요.';
+    this.dom.btnNextStage.textContent = `🚀 다음 지역: ${next.icon} ${next.name}`;
+    this.dom.btnNextStage.classList.toggle('hidden', !isVictory);
     this.dom.statScore.textContent = stats.score.toLocaleString();
     this.dom.statKills.textContent = `${stats.kills}마리`;
     const mins = Math.floor(stats.time / 60);
@@ -443,10 +532,11 @@ class MotionFighterApp {
     const dt = Math.min(0.05, (nowMs - this._lastFrameMs) / 1000);
     this._lastFrameMs = nowMs;
 
-    // Gentle idle camera sway on start screen
+    // Gentle idle camera sway on start screen previewing the currently selected 3D stage!
     if (this.state.status === 'ready') {
       this.state.time += dt;
-      this.state.player.angle = -Math.PI / 2 + Math.sin(this.state.time * 0.35) * 0.28;
+      const baseAngle = this.state.stage ? this.state.stage.start.angle : -Math.PI / 2;
+      this.state.player.angle = baseAngle + Math.sin(this.state.time * 0.35) * 0.32;
     } else if (this.state.status === 'playing' && !this.paused) {
       // 1. Sample camera pose & compute gesture output
       let motionOut = null;

@@ -40,6 +40,7 @@
       </div>
 
       <div class="hud-actions">
+        <button id="btn-stage-modal" class="hud-chip" title="다른 도시/지역으로 이동">🗺️ 지역</button>
         <button id="btn-mode-switch" class="hud-chip" title="이동 모드 전환">🚶 자유이동</button>
         <button id="btn-sens" class="hud-chip" title="모션 공격 민감도 조절">감도:보통</button>
         <button id="btn-calibrate" class="hud-icon" title="현재 자세를 정지 기준으로 보정">🎯</button>
@@ -120,7 +121,11 @@
         <h1>ARCANE DOOM</h1>
         <p class="subtitle">저주받은 네온 도시를 1인칭으로 누비며 모션 마법으로 몬스터를 처치하세요</p>
 
-        <div class="section-title">1. 이동 방식 선택 (게임 중 언제든 전환 가능)</div>
+        <div class="section-title">1. 탐험할 도시 / 지역 선택 (클릭 시 3D 배경 미리보기)</div>
+        <div id="lobby-stage-grid" class="stage-grid"></div>
+        <div id="lobby-stage-desc" class="stage-desc">비 내리는 한밤의 마천루와 네온 상가가 밀집한 현대 도시</div>
+
+        <div class="section-title">2. 이동 방식 선택 (게임 중 언제든 전환 가능)</div>
         <div class="mode-grid">
           <button class="mode-card active" data-mode="motion" id="select-mode-motion">
             <div class="mode-head">🚶 자유 이동 모드 <span class="rec-tag">추천</span></div>
@@ -132,7 +137,7 @@
           </button>
         </div>
 
-        <div class="section-title">2. 모션 마법 조작법</div>
+        <div class="section-title">3. 모션 마법 조작법</div>
         <div class="gesture-grid">
           <div class="gesture-item"><span>🔥</span><b>파이어볼</b><small>한 손 펀치</small></div>
           <div class="gesture-item"><span>❄️</span><b>프로스트</b><small>양팔 활짝 펼치기</small></div>
@@ -167,6 +172,16 @@
       </div>
     </section>
 
+    <!-- In-Game Stage / Region Travel Modal -->
+    <section id="overlay-stages" class="overlay hidden">
+      <div class="card compact-card">
+        <h2>🗺️ 이동할 도시 / 지역 선택</h2>
+        <p class="subtitle">원하는 지역을 선택하면 카메라 설정을 유지한 채 즉시 이동합니다.</p>
+        <div id="modal-stage-list" class="stage-modal-list"></div>
+        <button id="btn-close-stages" class="btn-secondary">닫기</button>
+      </div>
+    </section>
+
     <!-- Game Over / Victory Overlay -->
     <section id="overlay-result" class="overlay hidden">
       <div class="card compact-card">
@@ -179,8 +194,9 @@
           <div class="stat-box"><small>클리어 시간</small><strong id="stat-time">00:00</strong></div>
         </div>
         <div class="cta-stack">
-          <button id="btn-restart" class="btn-primary">🔁 다시 플레이</button>
-          <button id="btn-back-lobby" class="btn-secondary">🏠 모드로비로 돌아가기</button>
+          <button id="btn-next-stage" class="btn-primary hidden">🚀 다음 도시로 이동</button>
+          <button id="btn-restart" class="btn-primary">🔁 현재 지역 다시 플레이</button>
+          <button id="btn-back-lobby" class="btn-secondary">🏠 지역 선택 로비로</button>
         </div>
       </div>
     </section>

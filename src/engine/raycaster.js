@@ -1,4 +1,4 @@
-import { CITY_GRID, MAP_HEIGHT, MAP_WIDTH } from './cityMap.js';
+import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid } from './cityMap.js';
 import { TEX_SIZE } from './textures.js';
 
 /**
@@ -15,6 +15,10 @@ export class DoomRaycaster {
     this.zBuffer = new Float32Array(this.width);
     this.skylineCanvas = this._buildSkylineCanvas();
     this.resize();
+  }
+
+  loadStage() {
+    // DoomRaycaster reads getActiveGrid() dynamically each frame.
   }
 
   resize() {
@@ -154,6 +158,7 @@ export class DoomRaycaster {
 
     const flash = state.screenFlash;
 
+    const grid = getActiveGrid();
     for (let x = 0; x < w; x++) {
       const cameraX = (2 * x) / w - 1;
       const rayDirX = dirX + planeX * cameraX;
@@ -204,8 +209,8 @@ export class DoomRaycaster {
           hit = 1;
           break;
         }
-        const cell = CITY_GRID[mapY][mapX];
-        if (cell > 0) hit = cell;
+        const cell = grid[mapY][mapX];
+        if (cell > 0 && cell !== 9) hit = cell === 8 ? 3 : cell;
       }
 
       const perpWallDist = Math.max(
@@ -740,11 +745,13 @@ export class DoomRaycaster {
     ctx.lineWidth = 1;
     ctx.strokeRect(ox - 2, oy - 2, mapPx + 4, mapPx + 4);
 
+    const grid = getActiveGrid();
     for (let y = 0; y < MAP_HEIGHT; y++) {
       for (let x = 0; x < MAP_WIDTH; x++) {
-        const v = CITY_GRID[y][x];
+        const v = grid[y][x];
         if (v > 0) {
-          ctx.fillStyle = v === 5 ? '#d49a38' : v === 3 ? '#7e48b8' : '#33415c';
+          ctx.fillStyle =
+            v === 9 ? '#1d6fa5' : v === 8 ? '#2d6a4f' : v === 5 ? '#d49a38' : v === 3 ? '#7e48b8' : '#33415c';
           ctx.fillRect(ox + x * cell, oy + y * cell, cell, cell);
         }
       }

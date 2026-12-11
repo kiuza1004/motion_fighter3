@@ -1,33 +1,32 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js';
-import { CITY_GRID, MAP_HEIGHT, MAP_WIDTH } from './cityMap.js';
+import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid, getActiveStage } from './cityMap.js';
 
 /**
- * Ultra-Lean Three.js r152 3D City + Photorealistic Billboard Monster Renderer.
- * Engineered for guaranteed lag-free 60fps on mobile alongside CPU-WASM MediaPipe:
- * - Static city blocks merged into 5 BufferGeometries (<10 static draw calls total)
- * - No expensive real-time shadow maps (uses baked texture shading + grounded contact discs)
- * - Single dynamic spell PointLight pool for dramatic wall/road firelight illumination
- * - Curved 3D fingertip-to-target spell trajectories, trails, shockwaves, and rain
- * - Adaptive pixelRatio guard keeps frame pacing locked smooth on mid/low-end phones
+ * Ultra-Lean Multi-Biome Three.js r152 3D Renderer + Photorealistic Monster Sprites.
+ * Supports 5 distinct selectable worlds (Neon City, Riverside, Mountain Foothills, Meadow, Factory):
+ * - Merged static geometry (<12 draw calls per biome) for locked 60fps alongside CPU-WASM MediaPipe
+ * - Animated shimmering 3D river water with recessed stone embankments
+ * - Merged 3D pine/oak forest trees, custom biome sky domes, and biome weather particles
+ * - Curved 3D fingertip-to-target spell trajectories, fiery comet ribbons, and dynamic wall illumination
  */
-
-const WALL_HEIGHT_BY_TYPE = {
-  1: 6.4, // Skyscraper base (varied per tile up to ~9.4m)
-  2: 3.6, // Neon storefront
-  3: 4.5, // Arcane rune monolith
-  4: 2.5, // Quarantine steel barricade
-  5: 6.6  // Citadel obsidian gate
-};
 
 function tileHash(x, y) {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
   return n - Math.floor(n);
 }
 
+function setSRGB(tex) {
+  if ('colorSpace' in tex && THREE.SRGBColorSpace) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  } else {
+    tex.encoding = THREE.sRGBEncoding;
+  }
+}
+
 /**
- * Lightweight BufferGeometry merger (avoids extra CDN module import).
+ * Lightweight BufferGeometry merger for boxes (walls, trims, piers, land slabs).
  */
-function mergeBoxGeometries(boxes) {
+function mergeBoxGeometries(boxes, uvTileHeight = 3.2) {
   const positions = [];
   const normals = [];
   const uvs = [];
@@ -48,10 +47,9 @@ function mergeBoxGeometries(boxes) {
         pos.getZ(i) + b.z
       );
       normals.push(norm.getX(i), norm.getY(i), norm.getZ(i));
-      // Scale vertical UV smoothly by wall height so windows never stretch awkwardly
       const ny = Math.abs(norm.getY(i));
-      const u = uv.getX(i);
-      const v = ny > 0.5 ? uv.getY(i) : uv.getY(i) * (b.h / 3.2);
+      const u = uv.getX(i) * (b.uvScaleX || 1);
+      const v = ny > 0.5 ? uv.getY(i) * (b.uvScaleZ || 1) : uv.getY(i) * (b.h / uvTileHeight);
       uvs.push(u, v);
     }
 
@@ -67,6 +65,58 @@ function mergeBoxGeometries(boxes) {
   merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  merged.setIndex(indices);
+  return merged;
+}
+
+/**
+ * Lightweight BufferGeometry merger for cones/cylinders (merged 3D pine & oak trees!).
+ */
+function mergePrimitiveParts(parts) {
+  const positions = [];
+  const normals = [];
+  const indices = [];
+  let vertexOffset = 0;
+
+  for (const p of parts) {
+    let geom;
+    if (p.kind === 'cone') {
+      geom = new THREE.ConeGeometry(p.r, p.h, p.segs || 7);
+    } else if (p.kind === 'sphere') {
+      geom = new THREE.DodecahedronGeometry(p.r, 1);
+    } else {
+      geom = new THREE.CylinderGeometry(p.rt ?? p.r, p.rb ?? p.r, p.h, p.segs || 6);
+    }
+    const pos = geom.attributes.position;
+    const norm = geom.attributes.normal;
+    const idx = geom.index;
+
+    for (let i = 0; i < pos.count; i++) {
+      positions.push(
+        pos.getX(i) * (p.sx || 1) + p.x,
+        pos.getY(i) * (p.sy || 1) + p.y,
+        pos.getZ(i) * (p.sz || 1) + p.z
+      );
+      normals.push(norm.getX(i), norm.getY(i), norm.getZ(i));
+    }
+
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) {
+        indices.push(idx.getX(i) + vertexOffset);
+      }
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        indices.push(i + vertexOffset);
+      }
+    }
+
+    vertexOffset += pos.count;
+    geom.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   merged.setIndex(indices);
   return merged;
 }
@@ -107,7 +157,6 @@ function makeRuneRingTexture(hexColor = '#38f2ff', size = 128) {
   ctx.arc(cx, cx, cx - 22, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Hexagram rune geometry
   ctx.beginPath();
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI) / 3;
@@ -119,7 +168,6 @@ function makeRuneRingTexture(hexColor = '#38f2ff', size = 128) {
   ctx.closePath();
   ctx.stroke();
 
-  // Glowing nodes
   ctx.fillStyle = '#ffffff';
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI) / 3;
@@ -133,7 +181,10 @@ function makeRuneRingTexture(hexColor = '#38f2ff', size = 128) {
   return tex;
 }
 
-function makeSkyDomeTexture() {
+/**
+ * Generates custom atmospheric sky dome texture for each biome!
+ */
+function makeBiomeSkyDomeTexture(theme) {
   const w = 1024;
   const h = 512;
   const c = document.createElement('canvas');
@@ -141,26 +192,26 @@ function makeSkyDomeTexture() {
   c.height = h;
   const ctx = c.getContext('2d');
 
-  // Rainy nocturnal metropolis sky gradient
+  const stops = theme.skyStops || ['#040510', '#0d0c24', '#24123c', '#421a45', '#140e24'];
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, '#040510');
-  grad.addColorStop(0.32, '#0d0c24');
-  grad.addColorStop(0.54, '#24123c');
-  grad.addColorStop(0.68, '#421a45');
-  grad.addColorStop(0.78, '#140e24');
-  grad.addColorStop(1, '#070712');
+  grad.addColorStop(0, stops[0]);
+  grad.addColorStop(0.32, stops[1]);
+  grad.addColorStop(0.54, stops[2]);
+  grad.addColorStop(0.68, stops[3]);
+  grad.addColorStop(0.82, stops[4]);
+  grad.addColorStop(1, stops[0]);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle misty storm clouds
-  for (let i = 0; i < 40; i++) {
+  // Atmospheric twilight / night clouds
+  for (let i = 0; i < 38; i++) {
     const cx = (i * 173) % w;
-    const cy = 60 + ((i * 59) % 190);
-    const rx = 50 + (i % 5) * 28;
-    const ry = 16 + (i % 4) * 9;
+    const cy = 65 + ((i * 59) % 185);
+    const rx = 55 + (i % 5) * 30;
+    const ry = 14 + (i % 4) * 9;
     const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
-    cg.addColorStop(0, 'rgba(120, 70, 175, 0.14)');
-    cg.addColorStop(1, 'rgba(120, 70, 175, 0)');
+    cg.addColorStop(0, theme.moonGlow || 'rgba(120, 70, 175, 0.14)');
+    cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = cg;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
@@ -168,60 +219,114 @@ function makeSkyDomeTexture() {
   }
 
   // Stars
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 110; i++) {
     const sx = (i * 131) % w;
-    const sy = (i * 47) % 190;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(190,235,255,0.75)' : 'rgba(255,255,255,0.4)';
+    const sy = (i * 47) % 175;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(220,245,255,0.75)' : 'rgba(255,255,255,0.4)';
     ctx.fillRect(sx, sy, 1.5, 1.5);
   }
 
-  // Dramatic full moon breaking through clouds
-  const mx = 280;
-  const my = 128;
-  const mg = ctx.createRadialGradient(mx, my, 8, mx, my, 78);
-  mg.addColorStop(0, 'rgba(255, 240, 200, 0.96)');
-  mg.addColorStop(0.28, 'rgba(255, 180, 150, 0.32)');
-  mg.addColorStop(1, 'rgba(255, 110, 150, 0)');
+  // Moon or low twilight sun orb
+  const mx = 290;
+  const my = theme.skylineStyle === 'hills' ? 195 : 132;
+  const mg = ctx.createRadialGradient(mx, my, 8, mx, my, 88);
+  mg.addColorStop(0, theme.moonColor || '#fff5d6');
+  mg.addColorStop(0.32, theme.moonGlow || 'rgba(255, 130, 160, 0.32)');
+  mg.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = mg;
   ctx.beginPath();
-  ctx.arc(mx, my, 78, 0, Math.PI * 2);
+  ctx.arc(mx, my, 88, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#fff5d6';
+  ctx.fillStyle = theme.moonColor || '#fff5d6';
   ctx.beginPath();
-  ctx.arc(mx, my, 22, 0, Math.PI * 2);
+  ctx.arc(mx, my, 23, 0, Math.PI * 2);
   ctx.fill();
 
-  // Distant skyscraper skyline silhouettes along horizon
   const horizonY = Math.floor(h * 0.68);
-  let x = 0;
-  let idx = 0;
-  while (x < w) {
-    const bw = 20 + ((idx * 29) % 38);
-    const bh = 36 + ((idx * 53) % 115);
-    ctx.fillStyle = idx % 2 === 0 ? '#070713' : '#0d0b1d';
-    ctx.fillRect(x, horizonY - bh, bw, bh + 30);
+  const style = theme.skylineStyle || 'city';
 
-    // Distant lit skyline windows
-    for (let wy = horizonY - bh + 8; wy < horizonY - 8; wy += 9) {
-      for (let wx = x + 4; wx < x + bw - 4; wx += 6) {
-        if ((wx * 17 + wy * 11) % 7 === 0) {
-          ctx.fillStyle = (wx + wy) % 2 === 0 ? 'rgba(255,200,115,0.55)' : 'rgba(70,225,255,0.48)';
-          ctx.fillRect(wx, wy, 2, 2);
+  if (style === 'mountains') {
+    // Layered distant twilight mountain ranges!
+    const drawRange = (baseY, amp, freq, phase, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let x = 0; x <= w; x += 12) {
+        const y =
+          baseY -
+          Math.abs(Math.sin(x * freq + phase)) * amp -
+          Math.abs(Math.sin(x * freq * 2.3 + phase * 1.7)) * (amp * 0.45);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawRange(horizonY + 8, 95, 0.012, 0.4, '#241428');
+    drawRange(horizonY + 14, 62, 0.018, 2.1, '#150c1b');
+  } else if (style === 'hills') {
+    // Soft rolling highland hills along golden twilight horizon
+    const drawHills = (baseY, amp, freq, phase, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let x = 0; x <= w; x += 16) {
+        const y = baseY - (Math.sin(x * freq + phase) * 0.5 + 0.5) * amp;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawHills(horizonY + 4, 52, 0.009, 0.2, '#2d4745');
+    drawHills(horizonY + 14, 34, 0.014, 1.9, '#1c332d');
+  } else if (style === 'factory') {
+    // Industrial factory skyline with smokestacks & glowing furnace haze
+    let x = 0;
+    let idx = 0;
+    while (x < w) {
+      const bw = 28 + ((idx * 23) % 44);
+      const bh = 28 + ((idx * 37) % 58);
+      ctx.fillStyle = idx % 2 === 0 ? '#140b09' : '#1d100d';
+      ctx.fillRect(x, horizonY - bh, bw, bh + 35);
+      // Tall smokestacks
+      if (idx % 3 === 0) {
+        ctx.fillRect(x + bw * 0.5, horizonY - bh - 56, 8, 56);
+        ctx.fillStyle = 'rgba(255, 115, 40, 0.26)';
+        ctx.beginPath();
+        ctx.arc(x + bw * 0.5 + 4, horizonY - bh - 60, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      x += bw - 2;
+      idx++;
+    }
+  } else {
+    // Distant skyscraper skyline silhouettes with glowing windows
+    let x = 0;
+    let idx = 0;
+    while (x < w) {
+      const bw = 20 + ((idx * 29) % 38);
+      const bh = 36 + ((idx * 53) % 115);
+      ctx.fillStyle = idx % 2 === 0 ? '#070713' : '#0d0b1d';
+      ctx.fillRect(x, horizonY - bh, bw, bh + 30);
+
+      for (let wy = horizonY - bh + 8; wy < horizonY - 8; wy += 9) {
+        for (let wx = x + 4; wx < x + bw - 4; wx += 6) {
+          if ((wx * 17 + wy * 11) % 7 === 0) {
+            ctx.fillStyle = (wx + wy) % 2 === 0 ? 'rgba(255,200,115,0.55)' : 'rgba(70,225,255,0.48)';
+            ctx.fillRect(wx, wy, 2, 2);
+          }
         }
       }
+      x += bw - 3;
+      idx++;
     }
-    x += bw - 3;
-    idx++;
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
-  if ('colorSpace' in tex && THREE.SRGBColorSpace) {
-    tex.colorSpace = THREE.SRGBColorSpace;
-  } else {
-    tex.encoding = THREE.sRGBEncoding;
-  }
+  setSRGB(tex);
   return tex;
 }
 
@@ -246,10 +351,7 @@ export class Scene3DRenderer {
     this.renderer.toneMappingExposure = 1.15;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090717);
-    this.scene.fog = new THREE.FogExp2(0x0d0a1f, 0.082);
-
-    this.camera = new THREE.PerspectiveCamera(68, 1, 0.08, 55);
+    this.camera = new THREE.PerspectiveCamera(68, 1, 0.08, 60);
     this.scene.add(this.camera);
 
     // Adaptive resolution guard for zero-lag mobile gameplay
@@ -258,8 +360,9 @@ export class Scene3DRenderer {
     this.fpsSamples = [];
     this.lastRenderMs = performance.now();
 
-    // Shared glow & rune textures
+    // Shared glow, rune & cached biome textures
     this.texLoader = new THREE.TextureLoader();
+    this.textureCache = new Map();
     this.glowFire = makeGlowTexture('#ffffff', '#ffae2b', 'rgba(255, 50, 0, 0.72)');
     this.glowCyan = makeGlowTexture('#ffffff', '#5ef6ff', 'rgba(30, 140, 255, 0.7)');
     this.glowEnemy = makeGlowTexture('#ffe0f5', '#ff2e97', 'rgba(130, 0, 180, 0.72)');
@@ -269,21 +372,27 @@ export class Scene3DRenderer {
     this.runeTex = makeRuneRingTexture('#a855f7');
     this.shieldTex = makeRuneRingTexture('#38f2ff', 256);
 
-    // Monster high-res transparent sprite textures
+    // High-res transparent monster textures
     this.monsterTextures = {};
     for (const type of ['imp', 'gargoyle', 'golem', 'boss']) {
       const tex = this.texLoader.load(`./assets/monsters/${type}.png`);
-      if ('colorSpace' in tex && THREE.SRGBColorSpace) {
-        tex.colorSpace = THREE.SRGBColorSpace;
-      } else {
-        tex.encoding = THREE.sRGBEncoding;
-      }
+      setSRGB(tex);
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
       this.monsterTextures[type] = tex;
     }
 
-    // Pools & live entity maps
+    // Dynamic stage world container (rebuilt cleanly on stage switch!)
+    this.worldGroup = new THREE.Group();
+    this.scene.add(this.worldGroup);
+    this.skyDome = null;
+    this.waterTexRef = null;
+    this.weatherMode = 'rain';
+    this.weatherLines = null;
+    this.weatherPoints = null;
+    this.weatherSeeds = [];
+
+    // Live gameplay entity pools
     this.monsterMeshes = new Map();
     this.pickupMeshes = new Map();
     this.projectileGroups = [];
@@ -294,45 +403,37 @@ export class Scene3DRenderer {
     this.scene.add(this.frostGroup);
 
     this._buildLighting();
-    this._buildSkyAndCity();
-    this._buildRain();
     this._buildFirstPersonHands();
 
-    // Reusable projection vectors (zero per-frame GC churn)
     this._tmpVec = new THREE.Vector3();
-    this._tmpVec2 = new THREE.Vector3();
-
+    this.loadStage(getActiveStage());
     this.resize();
   }
 
-  _loadRepeatTex(url, repeatX = 1, repeatY = 1) {
+  _getRepeatTex(url, repeatX = 1, repeatY = 1) {
+    const key = `${url}|${repeatX}|${repeatY}`;
+    if (this.textureCache.has(key)) return this.textureCache.get(key);
     const tex = this.texLoader.load(url);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
-    if ('colorSpace' in tex && THREE.SRGBColorSpace) {
-      tex.colorSpace = THREE.SRGBColorSpace;
-    } else {
-      tex.encoding = THREE.sRGBEncoding;
-    }
+    setSRGB(tex);
     tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    this.textureCache.set(key, tex);
     return tex;
   }
 
   _buildLighting() {
-    // Rich moonlit cyberpunk ambient illumination (fast & vibrant)
-    const hemi = new THREE.HemisphereLight(0x6b7bc7, 0x1c1430, 1.05);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x6b7bc7, 0x1c1430, 1.05);
+    this.scene.add(this.hemiLight);
 
-    const moonDir = new THREE.DirectionalLight(0xaec6ff, 0.55);
-    moonDir.position.set(12, 24, -10);
-    this.scene.add(moonDir);
+    this.dirLight = new THREE.DirectionalLight(0xaec6ff, 0.55);
+    this.dirLight.position.set(12, 24, -10);
+    this.scene.add(this.dirLight);
 
-    // Subtle headlamp fill attached to player camera so nearby buildings & monsters look crisp
-    this.playerLight = new THREE.PointLight(0x88a8ff, 1.0, 9.5, 1.6);
+    this.playerLight = new THREE.PointLight(0x88a8ff, 0.95, 9.5, 1.6);
     this.camera.add(this.playerLight);
 
-    // Dynamic spell PointLight riding inside active fireball / lightning / explosion!
     this.spellLight = new THREE.PointLight(0xff842b, 0, 11.5, 1.5);
     this.scene.add(this.spellLight);
 
@@ -340,111 +441,205 @@ export class Scene3DRenderer {
     this.scene.add(this.spellLight2);
   }
 
-  _buildSkyAndCity() {
-    // 1. Sky Dome
-    const skyGeo = new THREE.SphereGeometry(42, 24, 16);
+  /**
+   * Rebuilds the 3D world cleanly for any of the 5 biomes in <40ms with zero memory leaks.
+   */
+  loadStage(stage) {
+    // Dispose old stage geometry/materials (keeping cached textures alive for instant reload)
+    while (this.worldGroup.children.length > 0) {
+      const obj = this.worldGroup.children[0];
+      this.worldGroup.remove(obj);
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (obj.userData && obj.userData.disposeMap && obj.material.map) {
+          obj.material.map.dispose();
+        }
+        obj.material.dispose();
+      }
+    }
+
+    const theme = stage.theme;
+    const grid = stage.grid;
+
+    // Update atmosphere & lights
+    this.scene.background = new THREE.Color(theme.bgHex);
+    this.scene.fog = new THREE.FogExp2(theme.fogHex, theme.fogDensity);
+    this.hemiLight.color.setHex(theme.hemiSky);
+    this.hemiLight.groundColor.setHex(theme.hemiGround);
+    this.hemiLight.intensity = theme.hemiInt;
+    this.dirLight.color.setHex(theme.dirColor);
+    this.dirLight.intensity = theme.dirInt;
+
+    // 1. Custom Biome Sky Dome
+    const skyGeo = new THREE.SphereGeometry(48, 24, 16);
     const skyMat = new THREE.MeshBasicMaterial({
-      map: makeSkyDomeTexture(),
+      map: makeBiomeSkyDomeTexture(theme),
       side: THREE.BackSide,
       fog: false
     });
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
-    this.scene.add(this.skyDome);
+    this.skyDome.userData.disposeMap = true;
+    this.worldGroup.add(this.skyDome);
 
-    // 2. Wet Rain-Soaked Asphalt Road Floor
-    const asphaltTex = this._loadRepeatTex('./assets/textures/asphalt.jpg', 14, 14);
-    const floorGeo = new THREE.PlaneGeometry(MAP_WIDTH + 6, MAP_HEIGHT + 6);
-    floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshPhongMaterial({
-      map: asphaltTex,
-      color: 0x9aa4c2,
-      specular: 0x45608f,
-      shininess: 34
-    });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.position.set(MAP_WIDTH / 2, 0, MAP_HEIGHT / 2);
-    this.scene.add(floor);
+    // 2. Ground & Shimmering 3D River Water (if riverside stage)
+    this.waterTexRef = null;
+    if (theme.hasWater) {
+      // Wide flowing moonlit river beneath the entire map at Y = -0.14
+      const waterTex = this._getRepeatTex(theme.waterTex, 14, 14);
+      this.waterTexRef = waterTex;
+      const waterGeo = new THREE.PlaneGeometry(MAP_WIDTH + 34, MAP_HEIGHT + 34);
+      waterGeo.rotateX(-Math.PI / 2);
+      const waterMat = new THREE.MeshPhongMaterial({
+        map: waterTex,
+        color: 0x8cc8ff,
+        specular: 0x62b4ff,
+        shininess: 55
+      });
+      const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+      waterMesh.position.set(MAP_WIDTH / 2, -0.14, MAP_HEIGHT / 2);
+      this.worldGroup.add(waterMesh);
 
-    // 3. Merge all city walls into 5 ultra-lean BufferGeometries by type!
+      // Build raised stone promenade & bridge deck ONLY on non-water tiles (tile !== 9)
+      const landSlabs = [];
+      for (let z = 0; z < MAP_HEIGHT; z++) {
+        for (let x = 0; x < MAP_WIDTH; x++) {
+          if (grid[z][x] !== 9) {
+            landSlabs.push({ x: x + 0.5, y: -0.09, z: z + 0.5, w: 1.0, h: 0.18, d: 1.0 });
+          }
+        }
+      }
+      if (landSlabs.length > 0) {
+        const promTex = this._getRepeatTex(theme.floorTex, 1, 1);
+        const landGeo = mergeBoxGeometries(landSlabs, 1.0);
+        const landMat = new THREE.MeshPhongMaterial({
+          map: promTex,
+          color: theme.floorTint,
+          specular: 0x4b6891,
+          shininess: theme.floorShininess
+        });
+        this.worldGroup.add(new THREE.Mesh(landGeo, landMat));
+      }
+    } else {
+      // Continuous biome ground plane (asphalt / mountain trail / meadow grass / factory concrete)
+      const floorTex = this._getRepeatTex(theme.floorTex, theme.floorRepeat, theme.floorRepeat);
+      const floorGeo = new THREE.PlaneGeometry(MAP_WIDTH + 22, MAP_HEIGHT + 22);
+      floorGeo.rotateX(-Math.PI / 2);
+      const floorMat = new THREE.MeshPhongMaterial({
+        map: floorTex,
+        color: theme.floorTint,
+        specular: 0x3b4d70,
+        shininess: theme.floorShininess
+      });
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.position.set(MAP_WIDTH / 2, 0, MAP_HEIGHT / 2);
+      this.worldGroup.add(floor);
+    }
+
+    // 3. Merge all walls (1..5), roof trims, neon strips, AND 3D biome trees (8)!
     const buckets = { 1: [], 2: [], 3: [], 4: [], 5: [] };
-    const neonStrips = [];
     const roofTrimBoxes = [];
+    const neonStrips = [];
+    const trunkParts = [];
+    const foliageParts = [];
+    const foliagePartsDark = [];
 
     for (let z = 0; z < MAP_HEIGHT; z++) {
       for (let x = 0; x < MAP_WIDTH; x++) {
-        const type = CITY_GRID[z][x];
-        if (type === 0) continue;
-
-        const baseH = WALL_HEIGHT_BY_TYPE[type] || 4.0;
-        const jitter = type === 1 ? tileHash(x, z) * 3.4 : type === 2 ? tileHash(x, z) * 0.9 : 0;
-        const h = baseH + jitter;
+        const type = grid[z][x];
+        if (type === 0 || type === 9) continue;
         const cx = x + 0.5;
         const cz = z + 0.5;
 
+        if (type === 8) {
+          // 3D Procedural Biome Tree (merged into just 2-3 draw calls for the whole forest!)
+          const hScale = 0.85 + tileHash(x * 7, z * 11) * 0.48;
+          if (theme.treeStyle === 'pine') {
+            trunkParts.push({ kind: 'cyl', x: cx, y: 0.7 * hScale, z: cz, r: 0.14, h: 1.4 * hScale });
+            foliageParts.push({ kind: 'cone', x: cx, y: 1.85 * hScale, z: cz, r: 0.88 * hScale, h: 1.9 * hScale, segs: 7 });
+            foliagePartsDark.push({ kind: 'cone', x: cx, y: 2.95 * hScale, z: cz, r: 0.65 * hScale, h: 1.75 * hScale, segs: 7 });
+            foliageParts.push({ kind: 'cone', x: cx, y: 3.9 * hScale, z: cz, r: 0.4 * hScale, h: 1.25 * hScale, segs: 6 });
+          } else {
+            // Lush broad-leaf Meadow / Park Oak Tree
+            trunkParts.push({ kind: 'cyl', x: cx, y: 0.9 * hScale, z: cz, rt: 0.12, rb: 0.18, h: 1.8 * hScale });
+            foliageParts.push({ kind: 'sphere', x: cx, y: 2.35 * hScale, z: cz, r: 0.85 * hScale, sy: 0.82 });
+            foliagePartsDark.push({ kind: 'sphere', x: cx + 0.28, y: 2.1 * hScale, z: cz - 0.2, r: 0.58 * hScale });
+            foliageParts.push({ kind: 'sphere', x: cx - 0.26, y: 2.2 * hScale, z: cz + 0.22, r: 0.55 * hScale });
+          }
+          continue;
+        }
+
+        const baseH = theme.wallHeights[type] || 4.0;
+        const jit = (theme.wallJitter[type] || 0) * tileHash(x, z);
+        const h = baseH + jit;
         buckets[type].push({ x: cx, y: h / 2, z: cz, w: 1.0, h, d: 1.0 });
 
-        // Rooftop architectural cornice cap for realism
-        if (type === 1 || type === 2 || type === 5) {
+        if ((type === 1 || type === 2 || type === 5) && stage.id !== 'mountain' && stage.id !== 'meadow') {
           roofTrimBoxes.push({ x: cx, y: h + 0.08, z: cz, w: 1.06, h: 0.16, d: 1.06 });
         }
 
-        // Glowing neon accent trim along storefront walls facing open streets
-        if (type === 2 && tileHash(x * 3, z * 5) > 0.35) {
+        if (theme.neonTrimColor && type === 2 && tileHash(x * 3, z * 5) > 0.35) {
           neonStrips.push({ x: cx, y: 2.35, z: cz, w: 1.03, h: 0.09, d: 1.03 });
         }
       }
     }
 
-    const texSky = this._loadRepeatTex('./assets/textures/skyscraper.jpg');
-    const texShop = this._loadRepeatTex('./assets/textures/neon_shop.jpg');
-    const texStone = this._loadRepeatTex('./assets/textures/arcane_stone.jpg');
-    const texGate = this._loadRepeatTex('./assets/textures/citadel_gate.jpg');
-
-    const wallMats = {
-      1: new THREE.MeshPhongMaterial({ map: texSky, specular: 0x2d3f66, shininess: 28 }),
-      2: new THREE.MeshPhongMaterial({ map: texShop, specular: 0x5c2b59, shininess: 30, emissive: 0x16081a }),
-      3: new THREE.MeshPhongMaterial({ map: texStone, specular: 0x3b2c66, shininess: 18, emissive: 0x120a24 }),
-      4: new THREE.MeshPhongMaterial({ map: texStone, color: 0x7b8399, specular: 0x556075, shininess: 40 }),
-      5: new THREE.MeshPhongMaterial({ map: texGate, specular: 0x6e3a20, shininess: 26, emissive: 0x1c070c })
-    };
-
     for (const [typeStr, boxes] of Object.entries(buckets)) {
       if (boxes.length === 0) continue;
+      const texUrl = theme.wallTextures[typeStr] || theme.wallTextures[1];
+      const tex = this._getRepeatTex(texUrl, 1, 1);
       const merged = mergeBoxGeometries(boxes);
-      const mesh = new THREE.Mesh(merged, wallMats[typeStr]);
-      this.scene.add(mesh);
+      const mat = new THREE.MeshPhongMaterial({
+        map: tex,
+        specular: 0x33405c,
+        shininess: 24,
+        emissive: typeStr === '5' ? 0x1a080a : 0x05050a
+      });
+      this.worldGroup.add(new THREE.Mesh(merged, mat));
     }
 
     if (roofTrimBoxes.length > 0) {
-      const capMesh = new THREE.Mesh(
-        mergeBoxGeometries(roofTrimBoxes),
-        new THREE.MeshLambertMaterial({ color: 0x131624 })
+      this.worldGroup.add(
+        new THREE.Mesh(
+          mergeBoxGeometries(roofTrimBoxes),
+          new THREE.MeshLambertMaterial({ color: 0x141724 })
+        )
       );
-      this.scene.add(capMesh);
     }
 
-    if (neonStrips.length > 0) {
-      const stripMesh = new THREE.Mesh(
-        mergeBoxGeometries(neonStrips),
-        new THREE.MeshBasicMaterial({ color: 0xff3da5 })
+    if (neonStrips.length > 0 && theme.neonTrimColor) {
+      this.worldGroup.add(
+        new THREE.Mesh(
+          mergeBoxGeometries(neonStrips),
+          new THREE.MeshBasicMaterial({ color: theme.neonTrimColor })
+        )
       );
-      this.scene.add(stripMesh);
     }
 
-    // 4. Atmospheric City Streetlights (glow sprites + slender dark poles along key streets)
-    const lampSpots = [
-      { x: 2.1, z: 18.2, color: 'cyan' },
-      { x: 4.9, z: 14.2, color: 'amber' },
-      { x: 8.2, z: 11.2, color: 'cyan' },
-      { x: 13.8, z: 13.8, color: 'amber' },
-      { x: 12.1, z: 7.2, color: 'cyan' },
-      { x: 16.5, z: 3.1, color: 'amber' },
-      { x: 17.2, z: 11.2, color: 'amber' },
-      { x: 20.8, z: 16.8, color: 'cyan' }
-    ];
+    if (trunkParts.length > 0) {
+      this.worldGroup.add(
+        new THREE.Mesh(
+          mergePrimitiveParts(trunkParts),
+          new THREE.MeshLambertMaterial({ color: 0x3b2a1e })
+        )
+      );
+      this.worldGroup.add(
+        new THREE.Mesh(
+          mergePrimitiveParts(foliageParts),
+          new THREE.MeshLambertMaterial({ color: theme.treeStyle === 'pine' ? 0x1b422d : 0x2a6134 })
+        )
+      );
+      this.worldGroup.add(
+        new THREE.Mesh(
+          mergePrimitiveParts(foliagePartsDark),
+          new THREE.MeshLambertMaterial({ color: theme.treeStyle === 'pine' ? 0x123022 : 0x1f4d29 })
+        )
+      );
+    }
+
+    // 4. Biome Streetlights / Lanterns / Furnace Beacons
     const poleBoxes = [];
-    for (const lp of lampSpots) {
-      poleBoxes.push({ x: lp.x, y: 1.7, z: lp.z, w: 0.08, h: 3.4, d: 0.08 });
+    for (const lp of theme.lamps || []) {
+      poleBoxes.push({ x: lp.x, y: 1.65, z: lp.z, w: 0.08, h: 3.3, d: 0.08 });
       const glow = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: lp.color === 'cyan' ? this.glowStreetCyan : this.glowStreetAmber,
@@ -453,55 +648,91 @@ export class Scene3DRenderer {
           depthWrite: false
         })
       );
-      glow.position.set(lp.x, 3.45, lp.z);
-      glow.scale.set(1.55, 1.55, 1);
-      this.scene.add(glow);
+      glow.position.set(lp.x, 3.38, lp.z);
+      glow.scale.set(1.6, 1.6, 1);
+      this.worldGroup.add(glow);
     }
     if (poleBoxes.length > 0) {
-      this.scene.add(
+      this.worldGroup.add(
         new THREE.Mesh(
           mergeBoxGeometries(poleBoxes),
-          new THREE.MeshLambertMaterial({ color: 0x1c2233 })
+          new THREE.MeshLambertMaterial({ color: 0x1e2436 })
         )
       );
     }
+
+    // 5. Biome Weather Particles (Rain / Fireflies / Rising Embers)
+    this._buildWeather(theme.weather || 'rain');
   }
 
-  _buildRain() {
-    // 150 subtle slanted rain streaks in a single LineSegments draw call!
-    const count = 150;
-    const positions = new Float32Array(count * 6);
-    this.rainOffsets = [];
-    for (let i = 0; i < count; i++) {
-      this.rainOffsets.push({
-        dx: (Math.random() - 0.5) * 14,
-        y: Math.random() * 7.5,
-        dz: (Math.random() - 0.5) * 14,
-        speed: 9.5 + Math.random() * 4.5
-      });
+  _buildWeather(mode) {
+    this.weatherMode = mode;
+    this.weatherLines = null;
+    this.weatherPoints = null;
+    this.weatherSeeds = [];
+
+    if (mode === 'rain') {
+      const count = 150;
+      const positions = new Float32Array(count * 6);
+      for (let i = 0; i < count; i++) {
+        this.weatherSeeds.push({
+          dx: (Math.random() - 0.5) * 14,
+          y: Math.random() * 7.5,
+          dz: (Math.random() - 0.5) * 14,
+          speed: 9.5 + Math.random() * 4.5
+        });
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      this.weatherLines = new THREE.LineSegments(
+        geo,
+        new THREE.LineBasicMaterial({
+          color: 0x9ecfff,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false
+        })
+      );
+      this.weatherLines.frustumCulled = false;
+      this.worldGroup.add(this.weatherLines);
+    } else {
+      // Glowing floating Fireflies (Meadow / Riverside) OR rising Embers (Mountain / Factory)
+      const count = 95;
+      const positions = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        this.weatherSeeds.push({
+          dx: (Math.random() - 0.5) * 16,
+          y: 0.3 + Math.random() * 4.5,
+          dz: (Math.random() - 0.5) * 16,
+          phase: Math.random() * Math.PI * 2,
+          speed: mode === 'embers' ? 0.9 + Math.random() * 1.1 : 0.35 + Math.random() * 0.45
+        });
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      this.weatherPoints = new THREE.Points(
+        geo,
+        new THREE.PointsMaterial({
+          map: mode === 'embers' ? this.glowFire : this.glowStreetAmber,
+          size: mode === 'embers' ? 0.24 : 0.28,
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      this.weatherPoints.frustumCulled = false;
+      this.worldGroup.add(this.weatherPoints);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: 0x9ecfff,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false
-    });
-    this.rainLines = new THREE.LineSegments(geo, mat);
-    this.rainLines.frustumCulled = false;
-    this.scene.add(this.rainLines);
   }
 
   _buildFirstPersonHands() {
-    // Camera-attached 3D arcane gauntlets + palm rune circles + fingertip glow flares
     this.handsGroup = new THREE.Group();
     this.camera.add(this.handsGroup);
 
     const makeHand = (side) => {
       const g = new THREE.Group();
 
-      // Armored dark arcane forearm & gauntlet
       const sleeve = new THREE.Mesh(
         new THREE.CylinderGeometry(0.055, 0.075, 0.34, 8),
         new THREE.MeshPhongMaterial({ color: 0x1c1730, specular: 0x6d52a8, shininess: 45 })
@@ -510,7 +741,6 @@ export class Scene3DRenderer {
       sleeve.position.set(0, -0.08, 0.14);
       g.add(sleeve);
 
-      // Gold rune wrist cuff
       const cuff = new THREE.Mesh(
         new THREE.CylinderGeometry(0.064, 0.064, 0.04, 8),
         new THREE.MeshPhongMaterial({ color: 0xd9a03b, specular: 0xfff0b5, shininess: 80 })
@@ -519,7 +749,6 @@ export class Scene3DRenderer {
       cuff.position.set(0, -0.02, 0.04);
       g.add(cuff);
 
-      // Sculpted armored palm & extended casting fingers
       const palm = new THREE.Mesh(
         new THREE.BoxGeometry(0.09, 0.045, 0.11),
         new THREE.MeshPhongMaterial({ color: 0x2a2244, specular: 0x9b82d6, shininess: 50 })
@@ -527,7 +756,6 @@ export class Scene3DRenderer {
       palm.position.set(0, 0.01, -0.04);
       g.add(palm);
 
-      // 3 stylized glowing fingertips
       for (let f = -1; f <= 1; f++) {
         const finger = new THREE.Mesh(
           new THREE.CylinderGeometry(0.012, 0.014, 0.075, 6),
@@ -538,7 +766,6 @@ export class Scene3DRenderer {
         g.add(finger);
       }
 
-      // Rotating arcane magic circle in front of fingertips
       const runeMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(0.24, 0.24),
         new THREE.MeshBasicMaterial({
@@ -553,7 +780,6 @@ export class Scene3DRenderer {
       runeMesh.position.set(0, 0.03, -0.16);
       g.add(runeMesh);
 
-      // Fingertip spell ignition flare sprite!
       const flare = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: this.glowFire,
@@ -577,7 +803,6 @@ export class Scene3DRenderer {
     this.handsGroup.add(this.leftHand);
     this.handsGroup.add(this.rightHand);
 
-    // 3D Translucent Hexagonal Arcane Shield Barrier in front of camera
     this.shieldMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.92, 0.92),
       new THREE.MeshBasicMaterial({
@@ -599,7 +824,6 @@ export class Scene3DRenderer {
     const h = parent ? parent.clientHeight : window.innerHeight;
     const aspect = Math.max(0.42, Math.min(2.3, w / Math.max(1, h)));
 
-    // Wider vertical FOV in portrait so tall skyscrapers & curved arcs look cinematic
     this.camera.fov = aspect < 0.85 ? 74 : 66;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
@@ -607,7 +831,6 @@ export class Scene3DRenderer {
     this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(w, h, false);
 
-    // Crisp 2D HUD overlay canvas
     const overlayDpr = Math.min(window.devicePixelRatio || 1, 2);
     this.overlayCanvas.width = Math.max(1, Math.floor(w * overlayDpr));
     this.overlayCanvas.height = Math.max(1, Math.floor(h * overlayDpr));
@@ -640,9 +863,6 @@ export class Scene3DRenderer {
     this._adaptResolution(nowMs);
 
     const p = state.player;
-    const t = state.time;
-
-    // 1. Update First-Person Camera (with organic walking bob & impact camera shake)
     const bobY = Math.sin(p.walkPhase) * p.bobAmount * 0.065;
     const bobSide = Math.cos(p.walkPhase * 0.5) * p.bobAmount * 0.03;
     const shakeX = state.shakeTime > 0 ? (Math.random() - 0.5) * state.shakeIntensity * 0.09 : 0;
@@ -663,54 +883,74 @@ export class Scene3DRenderer {
       1.52 + bobY * 0.5,
       this.camera.position.z + fz * 6
     );
-    this.skyDome.position.set(p.x, 0, p.y);
+    if (this.skyDome) {
+      this.skyDome.position.set(p.x, 0, p.y);
+    }
 
-    // 2. Update Rain around player
-    this._updateRain(p, 0.016);
+    // Gentle animated flowing river ripple UV drift!
+    if (this.waterTexRef) {
+      this.waterTexRef.offset.x = (state.time * 0.035) % 1;
+      this.waterTexRef.offset.y = (state.time * 0.055) % 1;
+    }
 
-    // 3. Update First-Person 3D Wizard Hands & Shield
+    this._updateWeather(p, state.time, 0.016);
     this._updateHands(state, bobY);
-
-    // 4. Sync Photorealistic Monster Billboards
     this._syncMonsters(state);
-
-    // 5. Sync Pickups (Heal Orbs)
     this._syncPickups(state);
-
-    // 6. Render Curved 3D Projectiles, Glowing Fingertip Trails, Explosions, Lightning & Frost!
     this._syncProjectilesAndLights(state);
     this._syncExplosions(state);
     this._syncLightningAndFrost(state);
 
-    // 7. Render 3D WebGL Frame
     this.renderer.render(this.scene, this.camera);
-
-    // 8. Render Crisp 2D HUD Overlay (Crosshair, Projected HP Bars, Damage Popups, Minimap)
     this._renderOverlay2D(state);
   }
 
-  _updateRain(player, dt) {
-    const posAttr = this.rainLines.geometry.attributes.position;
-    const arr = posAttr.array;
-    for (let i = 0; i < this.rainOffsets.length; i++) {
-      const drop = this.rainOffsets[i];
-      drop.y -= drop.speed * dt;
-      if (drop.y < 0.05) {
-        drop.y = 6.8 + Math.random() * 1.8;
-        drop.dx = (Math.random() - 0.5) * 13;
-        drop.dz = (Math.random() - 0.5) * 13;
+  _updateWeather(player, time, dt) {
+    if (this.weatherLines) {
+      const posAttr = this.weatherLines.geometry.attributes.position;
+      const arr = posAttr.array;
+      for (let i = 0; i < this.weatherSeeds.length; i++) {
+        const drop = this.weatherSeeds[i];
+        drop.y -= drop.speed * dt;
+        if (drop.y < 0.05) {
+          drop.y = 6.8 + Math.random() * 1.8;
+          drop.dx = (Math.random() - 0.5) * 13;
+          drop.dz = (Math.random() - 0.5) * 13;
+        }
+        const wx = player.x + drop.dx;
+        const wz = player.y + drop.dz;
+        const base = i * 6;
+        arr[base] = wx;
+        arr[base + 1] = drop.y;
+        arr[base + 2] = wz;
+        arr[base + 3] = wx + 0.04;
+        arr[base + 4] = drop.y - 0.34;
+        arr[base + 5] = wz + 0.03;
       }
-      const wx = player.x + drop.dx;
-      const wz = player.y + drop.dz;
-      const base = i * 6;
-      arr[base] = wx;
-      arr[base + 1] = drop.y;
-      arr[base + 2] = wz;
-      arr[base + 3] = wx + 0.04;
-      arr[base + 4] = drop.y - 0.34;
-      arr[base + 5] = wz + 0.03;
+      posAttr.needsUpdate = true;
+    } else if (this.weatherPoints) {
+      const posAttr = this.weatherPoints.geometry.attributes.position;
+      const arr = posAttr.array;
+      const isEmbers = this.weatherMode === 'embers';
+      for (let i = 0; i < this.weatherSeeds.length; i++) {
+        const pt = this.weatherSeeds[i];
+        if (isEmbers) {
+          pt.y += pt.speed * dt;
+          if (pt.y > 5.8) {
+            pt.y = 0.15;
+            pt.dx = (Math.random() - 0.5) * 14;
+            pt.dz = (Math.random() - 0.5) * 14;
+          }
+        } else {
+          pt.y += Math.sin(time * 1.6 + pt.phase) * 0.18 * dt;
+        }
+        const base = i * 3;
+        arr[base] = player.x + pt.dx + Math.sin(time * 0.9 + pt.phase) * 0.35;
+        arr[base + 1] = pt.y;
+        arr[base + 2] = player.y + pt.dz + Math.cos(time * 0.8 + pt.phase) * 0.35;
+      }
+      posAttr.needsUpdate = true;
     }
-    posAttr.needsUpdate = true;
   }
 
   _updateHands(state, bobY) {
@@ -746,7 +986,6 @@ export class Scene3DRenderer {
         if (anim.spell === 'fireball') {
           const activeHand = anim.hand === 'left' ? this.leftHand : this.rightHand;
           const side = anim.hand === 'left' ? -1 : 1;
-          // Dramatic punch-thrust forward as fireball launches from fingertips!
           activeHand.position.set(side * (0.34 - p * 0.1), -0.26 + p * 0.14, -0.56 - p * 0.28);
           activeHand.rotation.set(-p * 0.22, -side * 0.08, 0);
           activeHand.userData.flare.material.map = this.glowFire;
@@ -788,7 +1027,6 @@ export class Scene3DRenderer {
         const tex = this.monsterTextures[m.type] || this.monsterTextures.imp;
         const hSize = (m.scale || 1.0) * 2.15;
 
-        // Crisp photorealistic alpha billboard mesh
         const bodyGeo = new THREE.PlaneGeometry(hSize, hSize);
         const bodyMat = new THREE.MeshBasicMaterial({
           map: tex,
@@ -800,7 +1038,6 @@ export class Scene3DRenderer {
         body.position.y = hSize * 0.5;
         group.add(body);
 
-        // Soft grounded contact shadow disc on wet asphalt
         const shadowGeo = new THREE.CircleGeometry(hSize * 0.34, 16);
         shadowGeo.rotateX(-Math.PI / 2);
         const shadow = new THREE.Mesh(
@@ -815,7 +1052,6 @@ export class Scene3DRenderer {
         shadow.position.y = 0.02;
         group.add(shadow);
 
-        // Telegraph crimson aura behind monster when charging an attack
         const aura = new THREE.Sprite(
           new THREE.SpriteMaterial({
             map: this.glowEnemy,
@@ -834,7 +1070,6 @@ export class Scene3DRenderer {
         this.monsterMeshes.set(m.id, entry);
       }
 
-      // Organic idle breathing + floating + hit recoil animation
       const hover = m.flyHeight
         ? 0.35 + Math.sin(state.time * 3.8 + m.id) * 0.14
         : Math.abs(Math.sin(state.time * 4.2 + m.id)) * 0.05;
@@ -843,7 +1078,6 @@ export class Scene3DRenderer {
       entry.group.position.set(m.x, 0, m.y);
       entry.body.position.y = entry.baseSize * 0.5 + hover;
 
-      // Face player smoothly around Y axis only (true upright cylindrical billboard!)
       const angleToCam = Math.atan2(camPos.x - m.x, camPos.z - m.y);
       entry.body.rotation.y = angleToCam;
       entry.body.rotation.z = m.hitFlash > 0
@@ -861,7 +1095,6 @@ export class Scene3DRenderer {
         entry.body.scale.set(atkScale, breath * atkScale, 1);
         entry.bodyMat.opacity = 1;
 
-        // Emissive tint feedback for hit / freeze / stun / normal
         if (m.hitFlash > 0) {
           entry.bodyMat.color.setHex(0xffb48a);
         } else if (m.frozenTimer > 0) {
@@ -878,7 +1111,6 @@ export class Scene3DRenderer {
       }
     }
 
-    // Cleanup despawned monsters
     for (const [id, entry] of this.monsterMeshes.entries()) {
       if (!aliveIds.has(id)) {
         this.scene.remove(entry.group);
@@ -934,7 +1166,6 @@ export class Scene3DRenderer {
   }
 
   _syncProjectilesAndLights(state) {
-    // Rebuild lightweight active projectile sprites + curved fiery trails (typically 0..5 projectiles)
     for (const g of this.projectileGroups) {
       this.scene.remove(g);
       this._clearGroup(g);
@@ -951,7 +1182,6 @@ export class Scene3DRenderer {
       const glowMap = isFire ? this.glowFire : isReflect ? this.glowCyan : this.glowEnemy;
       const lineColor = isFire ? 0xff8a2b : isReflect ? 0x5ef6ff : 0xff2e97;
 
-      // 1. Blazing core + layered glowing halo at projectile head
       const headHalo = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: glowMap,
@@ -966,7 +1196,6 @@ export class Scene3DRenderer {
       headHalo.position.set(proj.x, proj.height, proj.y);
       grp.add(headHalo);
 
-      // Hot glowing solid inner core sphere
       const coreMesh = new THREE.Mesh(
         new THREE.SphereGeometry(isFire ? 0.14 : 0.11, 10, 10),
         new THREE.MeshBasicMaterial({ color: isFire ? 0xfff0b3 : isReflect ? 0xe0ffff : 0xffb3e6 })
@@ -974,9 +1203,6 @@ export class Scene3DRenderer {
       coreMesh.position.set(proj.x, proj.height, proj.y);
       grp.add(coreMesh);
 
-      // 2. Curved Fingertip-to-Target Trajectory Comet Ribbon!
-      // For curved fireballs/reflects, smoothly sample the exact quadratic Bézier arc from recent tail to head
-      // so the trajectory reads as a thick, unmistakable blazing comet ribbon even on 1px-line mobile WebGL!
       if (proj.curved && proj.start && proj.ctrl && proj.end) {
         const tailStartT = Math.max(0, proj.t - 0.52);
         const samples = 22;
@@ -1001,7 +1227,6 @@ export class Scene3DRenderer {
               })
             );
             const s = headScale * (0.14 + frac * 0.66);
-            // Tiny organic flame flicker drift along the comet tail
             const drift = (1 - frac) * 0.08;
             orb.scale.set(s, s, 1);
             orb.position.set(
@@ -1014,32 +1239,32 @@ export class Scene3DRenderer {
         }
 
         const trailGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        const trailLine = new THREE.Line(
-          trailGeo,
-          new THREE.LineBasicMaterial({
-            color: lineColor,
-            transparent: true,
-            opacity: 0.95,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-          })
+        grp.add(
+          new THREE.Line(
+            trailGeo,
+            new THREE.LineBasicMaterial({
+              color: lineColor,
+              transparent: true,
+              opacity: 0.95,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false
+            })
+          )
         );
-        grp.add(trailLine);
       } else if (proj.trail && proj.trail.length >= 2) {
         const pts = proj.trail.map((pt) => new THREE.Vector3(pt.x, pt.y, pt.z));
-        const trailGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        const trailLine = new THREE.Line(
-          trailGeo,
-          new THREE.LineBasicMaterial({
-            color: lineColor,
-            transparent: true,
-            opacity: 0.85,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-          })
+        grp.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({
+              color: lineColor,
+              transparent: true,
+              opacity: 0.85,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false
+            })
+          )
         );
-        grp.add(trailLine);
-
         const len = proj.trail.length;
         for (let i = 0; i < len - 1; i++) {
           const frac = (i + 1) / len;
@@ -1060,7 +1285,6 @@ export class Scene3DRenderer {
         }
       }
 
-      // 3. Real-time Dynamic Firelight sweeping across nearby rainy skyscraper walls & asphalt!
       if (isFire && !fireLightSet) {
         this.spellLight.color.setHex(0xff7b29);
         this.spellLight.position.set(proj.x, proj.height, proj.y);
@@ -1095,7 +1319,6 @@ export class Scene3DRenderer {
       const isCyan = exp.color === 0x63f2ff || exp.color === 0x5ef6ff || exp.color === 0x38f2ff;
       const map = isCyan ? this.glowCyan : exp.color === 0xff2e97 ? this.glowEnemy : this.glowFire;
 
-      // Expanding blast flash sprite
       const blast = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map,
@@ -1110,12 +1333,7 @@ export class Scene3DRenderer {
       blast.position.set(exp.x, exp.y, exp.z);
       grp.add(blast);
 
-      // Horizontal fiery shockwave ring expanding from impact
-      const ringGeo = new THREE.RingGeometry(
-        Math.max(0.05, s * 0.35),
-        s * 0.55,
-        20
-      );
+      const ringGeo = new THREE.RingGeometry(Math.max(0.05, s * 0.35), s * 0.55, 20);
       ringGeo.rotateX(-Math.PI / 2);
       const ring = new THREE.Mesh(
         ringGeo,
@@ -1131,10 +1349,8 @@ export class Scene3DRenderer {
       ring.position.set(exp.x, Math.max(0.15, exp.y * 0.5), exp.z);
       grp.add(ring);
 
-      // Bursting 3D sparks flying outward from detonation
-      const sparkCount = 10;
-      for (let i = 0; i < sparkCount; i++) {
-        const ang = (i / sparkCount) * Math.PI * 2 + exp.x;
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2 + exp.x;
         const elev = ((i % 3) - 1) * 0.55;
         const dist = progress * exp.radius * 1.15;
         const spark = new THREE.Sprite(
@@ -1155,7 +1371,6 @@ export class Scene3DRenderer {
         grp.add(spark);
       }
 
-      // Flash wall light on explosion
       this.spellLight.color.setHex(exp.color);
       this.spellLight.position.set(exp.x, exp.y, exp.z);
       this.spellLight.intensity = Math.max(this.spellLight.intensity, 5.5 * alpha);
@@ -1169,7 +1384,6 @@ export class Scene3DRenderer {
     this._clearGroup(this.lightningGroup);
     this._clearGroup(this.frostGroup);
 
-    // 1. 3D Jagged Chain Lightning shooting from BOTH raised fingertips to targets!
     for (const bolt of state.lightningBolts) {
       const alpha = Math.max(0, bolt.life / bolt.maxLife);
       const leftOrigin = state.getHandFingertip3D('left');
@@ -1200,28 +1414,26 @@ export class Scene3DRenderer {
           pts.push(p);
         }
         pts.push(b.clone());
-        const geo = new THREE.BufferGeometry().setFromPoints(pts);
-        const line = new THREE.Line(
-          geo,
-          new THREE.LineBasicMaterial({
-            color: colorHex,
-            transparent: true,
-            opacity: alpha,
-            blending: THREE.AdditiveBlending
-          })
+        this.lightningGroup.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({
+              color: colorHex,
+              transparent: true,
+              opacity: alpha,
+              blending: THREE.AdditiveBlending
+            })
+          )
         );
-        this.lightningGroup.add(line);
       };
 
       const firstTarget = targets[0];
       const vLeft = new THREE.Vector3(leftOrigin.x, leftOrigin.y, leftOrigin.z);
       const vRight = new THREE.Vector3(rightOrigin.x, rightOrigin.y, rightOrigin.z);
-      // Twin arcs from both fingertips + bright white inner core
       addJaggedArc(vLeft, firstTarget, 0x38f2ff, 0.32);
       addJaggedArc(vRight, firstTarget, 0x38f2ff, 0.32);
       addJaggedArc(vRight, firstTarget, 0xffffff, 0.14);
 
-      // Chain between subsequent enemies
       for (let i = 0; i < targets.length - 1; i++) {
         addJaggedArc(targets[i], targets[i + 1], 0x38f2ff, 0.35);
         addJaggedArc(targets[i], targets[i + 1], 0xffffff, 0.16);
@@ -1232,20 +1444,12 @@ export class Scene3DRenderer {
       this.spellLight2.intensity = 6.5 * alpha;
     }
 
-    // 2. 3D Expanding Frost Wave Crescent sweeping across the rainy asphalt from hands!
     for (const wave of state.frostWaves) {
       const p = 1 - wave.life / wave.maxLife;
       const alpha = Math.max(0, 1 - p);
       const radius = 0.7 + p * wave.range;
 
-      const arcGeo = new THREE.RingGeometry(
-        Math.max(0.2, radius - 0.55),
-        radius,
-        24,
-        1,
-        -0.7,
-        1.4
-      );
+      const arcGeo = new THREE.RingGeometry(Math.max(0.2, radius - 0.55), radius, 24, 1, -0.7, 1.4);
       arcGeo.rotateX(-Math.PI / 2);
       const arcMesh = new THREE.Mesh(
         arcGeo,
@@ -1259,7 +1463,6 @@ export class Scene3DRenderer {
         })
       );
       arcMesh.position.set(wave.originX, 0.45, wave.originZ);
-      // Orient crescent forward along wave.angle
       arcMesh.rotation.y = -wave.angle;
       this.frostGroup.add(arcMesh);
 
@@ -1276,7 +1479,7 @@ export class Scene3DRenderer {
   _projectToScreen(wx, wy, wz) {
     this._tmpVec.set(wx, wy, wz);
     this._tmpVec.project(this.camera);
-    if (this._tmpVec.z > 1) return null; // behind camera
+    if (this._tmpVec.z > 1) return null;
     return {
       x: (this._tmpVec.x * 0.5 + 0.5) * this.viewW,
       y: (-this._tmpVec.y * 0.5 + 0.5) * this.viewH
@@ -1289,14 +1492,12 @@ export class Scene3DRenderer {
     const h = this.viewH;
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Ambient screen spell flash tint
     if (state.screenFlash.alpha > 0.01) {
       const f = state.screenFlash;
       ctx.fillStyle = `rgba(${f.r}, ${f.g}, ${f.b}, ${(f.alpha * 0.22).toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 2. Monster projected HP bars & Lock-on Target Reticle
     for (const m of state.monsters) {
       if (m.dead) continue;
       const headPt = this._projectToScreen(m.x, (m.scale || 1) * 2.25 + (m.flyHeight ? 0.4 : 0), m.y);
@@ -1313,7 +1514,6 @@ export class Scene3DRenderer {
         ctx.fillRect(bx, by, Math.round(barW * ratio), 5);
       }
 
-      // Highlight locked-on enemy with crisp glowing diamond marker so fingertip fireball lock feels awesome!
       if (state.lockedMonsterId === m.id) {
         const midPt = this._projectToScreen(m.x, (m.scale || 1) * 1.15 + (m.flyHeight ? 0.35 : 0), m.y);
         if (midPt) {
@@ -1333,7 +1533,6 @@ export class Scene3DRenderer {
       }
     }
 
-    // 3. Projected Floating Damage Numbers
     ctx.save();
     ctx.textAlign = 'center';
     ctx.font = '800 15px system-ui, -apple-system, sans-serif';
@@ -1356,7 +1555,6 @@ export class Scene3DRenderer {
     }
     ctx.restore();
 
-    // 4. Damage red vignette & Shield cyan edge vignette
     if (state.damageVignette > 0.01) {
       const vig = ctx.createRadialGradient(w / 2, h / 2, w * 0.22, w / 2, h / 2, w * 0.72);
       vig.addColorStop(0, 'rgba(255, 20, 60, 0)');
@@ -1371,7 +1569,6 @@ export class Scene3DRenderer {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 5. Crisp Center Aim Crosshair
     const cx = Math.round(w / 2);
     const cy = Math.round(h / 2);
     const locked = state.crosshairLocked;
@@ -1393,11 +1590,11 @@ export class Scene3DRenderer {
     ctx.stroke();
     ctx.restore();
 
-    // 6. Tactical City Minimap
     this._renderMinimap(ctx, state);
   }
 
   _renderMinimap(ctx, state) {
+    const grid = getActiveGrid();
     const cell = 3.5;
     const mapPx = Math.ceil(MAP_WIDTH * cell);
     const ox = 10;
@@ -1412,9 +1609,18 @@ export class Scene3DRenderer {
 
     for (let y = 0; y < MAP_HEIGHT; y++) {
       for (let x = 0; x < MAP_WIDTH; x++) {
-        const v = CITY_GRID[y][x];
+        const v = grid[y][x];
         if (v > 0) {
-          ctx.fillStyle = v === 5 ? '#d49a38' : v === 3 ? '#7e48b8' : '#33415c';
+          ctx.fillStyle =
+            v === 9
+              ? '#1d6fa5'
+              : v === 8
+              ? '#2d6a4f'
+              : v === 5
+              ? '#d49a38'
+              : v === 3
+              ? '#7e48b8'
+              : '#33415c';
           ctx.fillRect(ox + x * cell, oy + y * cell, cell, cell);
         }
       }
