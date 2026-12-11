@@ -1,5 +1,5 @@
-import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid } from './cityMap.js';
-import { TEX_SIZE } from './textures.js';
+import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid } from './cityMap.js?v=5';
+import { TEX_SIZE } from './textures.js?v=5';
 
 /**
  * DOOM-style Canvas 2D DDA Raycaster for mobile & desktop.

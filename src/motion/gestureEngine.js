@@ -53,8 +53,8 @@ export class GestureEngine {
 
   _sensScale() {
     // Higher multiplier = stricter threshold (less sensitive)
-    if (this.sensitivity === 'low') return 1.28;
-    if (this.sensitivity === 'high') return 0.78;
+    if (this.sensitivity === 'low') return 1.4;
+    if (this.sensitivity === 'high') return 0.7;
     return 1.0;
   }
 
@@ -110,6 +110,8 @@ export class GestureEngine {
     // HUD telemetry
     this.lastLabel = '🎯 정면 자세 인식 중...';
     this.lastLabelTimer = 1.4;
+    this.attackPower = 0; // 0..1 live hand motion gauge for PiP visual feedback
+    this.handsVisible = false;
   }
 
   requestRecalibrate() {
@@ -136,6 +138,7 @@ export class GestureEngine {
     this.gestureCooldowns.lightning = Math.max(0, this.gestureCooldowns.lightning - dt);
     this.spellFreezeMoveTimer = Math.max(0, this.spellFreezeMoveTimer - dt);
     this.lastLabelTimer = Math.max(0, this.lastLabelTimer - dt);
+    this.attackPower = Math.max(0, this.attackPower - dt * 2.4);
 
     const out = {
       forward: this.curForward,
@@ -190,6 +193,8 @@ export class GestureEngine {
       forwardRatio: this.curLeanY,
       stepActive: Math.abs(this.curForward) > 0.15,
       moveLabel: this.curForward > 0.2 ? '전진' : this.curForward < -0.2 ? '후진' : '정지',
+      attackPower: this.attackPower,
+      handsVisible: this.handsVisible,
       label
     };
   }
@@ -325,23 +330,24 @@ export class GestureEngine {
     out.forward = Math.abs(this.curForward) > 0.06 ? this.curForward : 0;
     out.turn = Math.abs(this.curTurn) > 0.05 ? this.curTurn : 0;
 
-    // 3. Responsive In-Frame Smoothed Wrist Extraction (tolerates 2 motion-blurred frames!)
-    const lwOk = isInFrame(lw, 0.45);
-    const rwOk = isInFrame(rw, 0.45);
+    // 3. Responsive In-Frame Smoothed Wrist Extraction (tolerates 3 motion-blurred frames!)
+    const lwOk = isInFrame(lw, 0.42);
+    const rwOk = isInFrame(rw, 0.42);
+    this.handsVisible = lwOk || rwOk;
 
     if (lwOk) {
       this.leftMissFrames = 0;
       const raw = { x: mx(lw), y: lw.y, z: lw.z ?? 0 };
       this.smooth.lw = this.smooth.lw
         ? {
-            x: this._ema(this.smooth.lw.x, raw.x, 0.62),
-            y: this._ema(this.smooth.lw.y, raw.y, 0.62),
-            z: this._ema(this.smooth.lw.z, raw.z, 0.58)
+            x: this._ema(this.smooth.lw.x, raw.x, 0.68),
+            y: this._ema(this.smooth.lw.y, raw.y, 0.68),
+            z: this._ema(this.smooth.lw.z, raw.z, 0.65)
           }
         : raw;
     } else {
       this.leftMissFrames++;
-      if (this.leftMissFrames > 2) {
+      if (this.leftMissFrames > 3) {
         this.smooth.lw = null;
         this.leftHist = [];
       }
@@ -352,14 +358,14 @@ export class GestureEngine {
       const raw = { x: mx(rw), y: rw.y, z: rw.z ?? 0 };
       this.smooth.rw = this.smooth.rw
         ? {
-            x: this._ema(this.smooth.rw.x, raw.x, 0.62),
-            y: this._ema(this.smooth.rw.y, raw.y, 0.62),
-            z: this._ema(this.smooth.rw.z, raw.z, 0.58)
+            x: this._ema(this.smooth.rw.x, raw.x, 0.68),
+            y: this._ema(this.smooth.rw.y, raw.y, 0.68),
+            z: this._ema(this.smooth.rw.z, raw.z, 0.65)
           }
         : raw;
     } else {
       this.rightMissFrames++;
-      if (this.rightMissFrames > 2) {
+      if (this.rightMissFrames > 3) {
         this.smooth.rw = null;
         this.rightHist = [];
       }
@@ -435,18 +441,18 @@ export class GestureEngine {
         this.bothHandsUpDuration = Math.max(0, this.bothHandsUpDuration - poseDt * 3);
       }
 
-      // 4C. FROST WAVE: Both hands start near chest and spread wide apart
+      // 4C. FROST WAVE: Both hands start near chest and BOTH spread outward apart
       const span = Math.abs(lwCur.x - rwCur.x) / sw;
-      this.spanHist.push({ t: nowSec, span });
-      while (this.spanHist.length > 0 && nowSec - this.spanHist[0].t > 0.5) {
+      this.spanHist.push({ t: nowSec, span, lx: lwCur.x, rx: rwCur.x });
+      while (this.spanHist.length > 0 && nowSec - this.spanHist[0].t > 0.55) {
         this.spanHist.shift();
       }
 
       const wristsAtChest =
-        lwCur.y > headY - sw * 0.15 &&
-        rwCur.y > headY - sw * 0.15 &&
-        lwCur.y < shoulderMidY + sw * 1.1 &&
-        rwCur.y < shoulderMidY + sw * 1.1;
+        lwCur.y > headY - sw * 0.2 &&
+        rwCur.y > headY - sw * 0.2 &&
+        lwCur.y < shoulderMidY + sw * 1.2 &&
+        rwCur.y < shoulderMidY + sw * 1.2;
 
       if (
         out.spellEvents.length === 0 &&
@@ -454,12 +460,25 @@ export class GestureEngine {
         this.gestureCooldowns.frost <= 0 &&
         this.spanHist.length >= 3
       ) {
-        const minSpan = Math.min(...this.spanHist.map((h) => h.span));
-        if (minSpan < 1.25 && span > 1.72 * Math.min(1.12, sens) && span - minSpan > 0.72 * sens) {
+        let minEntry = this.spanHist[0];
+        for (const h of this.spanHist) {
+          if (h.span < minEntry.span) minEntry = h;
+        }
+        const leftMovedOut = Math.abs(lwCur.x - minEntry.lx) / sw;
+        const rightMovedOut = Math.abs(rwCur.x - minEntry.rx) / sw;
+        const bothMovedOut = leftMovedOut > 0.22 * sens && rightMovedOut > 0.22 * sens;
+
+        if (
+          bothMovedOut &&
+          minEntry.span < 1.35 &&
+          span > 1.65 * Math.min(1.12, sens) &&
+          span - minEntry.span > 0.62 * sens
+        ) {
           out.spellEvents.push({ spell: 'frost', hand: 'both', aimOffset: 0 });
-          this.gestureCooldowns.frost = 2.0;
-          this.gestureCooldowns.fireballGlobal = 0.6;
+          this.gestureCooldowns.frost = 1.9;
+          this.gestureCooldowns.fireballGlobal = 0.55;
           this.spellFreezeMoveTimer = 0.35;
+          this.attackPower = 1.0;
           this.spanHist = [];
           this.leftHist = [];
           this.rightHist = [];
@@ -471,18 +490,19 @@ export class GestureEngine {
       this.spanHist = [];
     }
 
-    // 4D. FIREBALL: Golden Sweet-Spot Punch / Cast Detector!
-    // Responsive on real punches (forward Z-thrust, arm flick, or upward cast) while still 0% false positives at rest!
+    // 4D. FIREBALL: Real-World Responsive Casual Punch / Palm Push / Wrist Flick Detector!
+    // Uses combined 3D smoothed displacement over 260ms so casual hand motions feel effortless
+    // while standing still (jitter < 0.11*sw) stays 0% false positives!
     const lsPt = { x: lsX, y: ls.y };
     const rsPt = { x: rsX, y: rs.y };
-    const lePt = le && (le.visibility ?? 1) > 0.35 ? { x: mx(le), y: le.y } : null;
-    const rePt = re && (re.visibility ?? 1) > 0.35 ? { x: mx(re), y: re.y } : null;
+    const lePt = le && (le.visibility ?? 1) > 0.3 ? { x: mx(le), y: le.y } : null;
+    const rePt = re && (re.visibility ?? 1) > 0.3 ? { x: mx(re), y: re.y } : null;
 
     const recordAndCheckPunch = (cur, hist, shoulderPt, elbowPt, sideName, cdKey) => {
       if (!cur) return false;
       const angle = elbowAngleDeg(shoulderPt, elbowPt, cur);
       hist.push({ t: nowSec, x: cur.x, y: cur.y, z: cur.z, angle });
-      while (hist.length > 0 && nowSec - hist[0].t > 0.26) {
+      while (hist.length > 0 && nowSec - hist[0].t > 0.28) {
         hist.shift();
       }
 
@@ -495,42 +515,90 @@ export class GestureEngine {
         return false;
       }
 
-      // Hand must be raised into chest / upper-torso strike zone (ignore hands resting down by thighs/desk)
-      if (cur.y > shoulderMidY + sw * 0.78) return false;
+      // Allow any hand raised above lower torso / waist (0.95*sw below shoulder)
+      if (cur.y > shoulderMidY + sw * 0.95) return false;
 
-      const oldest = hist[0];
-      const elapsed = nowSec - oldest.t;
-      if (elapsed < 0.06) return false;
+      // Scan all recent anchor points (60ms..260ms ago) so a natural wind-up + punch
+      // never cancels itself out against an older pre-windup point!
+      let bestDisp2D = 0;
+      let bestNetDisp3D = 0;
+      let bestSpeed2D = 0;
+      let bestNetSpeed3D = 0;
+      let bestForwardThrust = 0;
+      let bestUpwardRise = 0;
+      let bestDz = 0;
 
-      const dx = cur.x - oldest.x;
-      const dy = cur.y - oldest.y;
-      const dz = cur.z - oldest.z; // negative = punching forward toward camera!
-      const disp2D = Math.hypot(dx, dy) / sw;
-      const speed2D = disp2D / elapsed;
-      const forwardThrust = -dz / sw; // positive = thrusting toward camera
-      const upwardRise = -dy / sw; // positive = swinging hand upward
-      const angleGain = angle - oldest.angle;
+      for (let i = 0; i < hist.length - 1; i++) {
+        const ref = hist[i];
+        const elapsed = nowSec - ref.t;
+        if (elapsed < 0.05) continue;
 
-      // Retraction guard: pulling hand backward away from camera never double-fires!
-      if (dz > sw * 0.16 && upwardRise < 0.15) return false;
+        const dx = cur.x - ref.x;
+        const dy = cur.y - ref.y;
+        const dz = cur.z - ref.z; // negative = pushing toward camera
+        const d2 = Math.hypot(dx, dy) / sw;
+        const d3 = Math.hypot(dx, dy, dz * 0.95) / sw;
+        const s2 = d2 / elapsed;
+        const s3 = d3 / elapsed;
+        const fThrust = -dz / sw;
+        const uRise = -dy / sw;
 
-      // Cue A: Straight forward punch toward camera (works even when 2D foreshortening hides elbow angle!)
-      const isForwardPunch = forwardThrust > 0.54 * sens && (disp2D > 0.12 * sens || angleGain > 10);
+        if (d3 > bestNetDisp3D) {
+          bestNetDisp3D = d3;
+          bestDisp2D = d2;
+          bestSpeed2D = s2;
+          bestNetSpeed3D = s3;
+          bestDz = dz;
+        }
+        if (fThrust > bestForwardThrust) {
+          bestForwardThrust = fThrust;
+          bestNetSpeed3D = Math.max(bestNetSpeed3D, s3);
+        }
+        if (uRise > bestUpwardRise) {
+          bestUpwardRise = uRise;
+          bestSpeed2D = Math.max(bestSpeed2D, s2);
+        }
+      }
 
-      // Cue B: Natural magic cast flick / arm swing across chest or shoulder zone
-      const isCastSwing = disp2D > 0.40 * sens && speed2D > 2.1 * sens && dz < sw * 0.14;
+      // Update live visual cast power gauge on PiP (0..1) so player sees exact motion responsiveness!
+      const dispThreshold = 0.27 * sens;
+      const thrustThreshold = 0.28 * sens;
+      const liveRatio = Math.max(
+        bestNetDisp3D / dispThreshold,
+        bestForwardThrust / thrustThreshold
+      );
+      if (bestNetSpeed3D > 0.7) {
+        this.attackPower = Math.max(this.attackPower, clamp(liveRatio * 0.9, 0, 1));
+      }
 
-      // Cue C: Crisp upward hand throw/cast into upper-chest zone (slow lift does NOT trigger!)
-      const isUpwardCast = upwardRise > 0.38 * sens && speed2D > 2.2 * sens && cur.y < shoulderMidY + sw * 0.42;
+      // Retraction guard: pulling hand straight BACK toward body without 2D strike never double-fires!
+      if (bestDz > sw * 0.14 && bestDisp2D < 0.24 * sens && bestUpwardRise < 0.14) return false;
 
-      if (isForwardPunch || isCastSwing || isUpwardCast) {
+      // Cue A: Casual palm push or punch forward toward camera (works with real MediaPipe Pose z scale!)
+      const isForwardPush =
+        bestForwardThrust > thrustThreshold &&
+        bestNetSpeed3D > 1.0 * sens;
+
+      // Cue B: Natural magic hand flick, swing, or thrust in any direction across chest/face
+      const isCastAction =
+        bestNetDisp3D > dispThreshold &&
+        bestNetSpeed3D > 1.35 * sens;
+
+      // Cue C: Quick upward hand cast from lower torso into chest zone
+      const isUpwardCast =
+        bestUpwardRise > 0.26 * sens &&
+        bestSpeed2D > 1.45 * sens &&
+        cur.y < shoulderMidY + sw * 0.65;
+
+      if (isForwardPush || isCastAction || isUpwardCast) {
         const aimOffset = clamp((cur.x - shoulderMidX) / (sw * 1.2), -1, 1);
         out.spellEvents.push({ spell: 'fireball', hand: sideName, aimOffset });
-        this.gestureCooldowns[cdKey] = 0.52;
-        this.gestureCooldowns.fireballGlobal = 0.38;
-        this.spellFreezeMoveTimer = 0.25;
-        hist.length = 0; // Clear immediately so retraction cannot double-fire
-        this._setLabel(sideName === 'left' ? '🔥 왼손 파이어볼!' : '🔥 오른손 파이어볼!', 0.8);
+        this.gestureCooldowns[cdKey] = 0.48;
+        this.gestureCooldowns.fireballGlobal = 0.34;
+        this.spellFreezeMoveTimer = 0.22;
+        this.attackPower = 1.0;
+        hist.length = 0; // Reset immediately so retraction cannot double-fire
+        this._setLabel(sideName === 'left' ? '🔥 왼손 파이어볼!' : '🔥 오른손 파이어볼!', 0.75);
         return true;
       }
 

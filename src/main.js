@@ -1,11 +1,11 @@
-import { SoundEngine } from './audio/soundEngine.js';
-import { STAGES, getActiveStage } from './engine/cityMap.js';
-import { DoomRaycaster } from './engine/raycaster.js';
-import { Scene3DRenderer } from './engine/scene3d.js';
-import { createAssetPack } from './engine/textures.js';
-import { GameState } from './game/gameState.js';
-import { GestureEngine } from './motion/gestureEngine.js';
-import { MotionTracker } from './motion/motionTracker.js';
+import { SoundEngine } from './audio/soundEngine.js?v=5';
+import { STAGES, getActiveStage } from './engine/cityMap.js?v=5';
+import { DoomRaycaster } from './engine/raycaster.js?v=5';
+import { Scene3DRenderer } from './engine/scene3d.js?v=5';
+import { createAssetPack } from './engine/textures.js?v=5';
+import { GameState } from './game/gameState.js?v=5';
+import { GestureEngine } from './motion/gestureEngine.js?v=5';
+import { MotionTracker } from './motion/motionTracker.js?v=5';
 
 class MotionFighterApp {
   constructor() {
@@ -15,6 +15,7 @@ class MotionFighterApp {
       video: document.getElementById('camera-video'),
       pipWrap: document.getElementById('camera-pip'),
       pipCanvas: document.getElementById('pip-canvas'),
+      attackMeterFill: document.getElementById('attack-meter-fill'),
       motionStatus: document.getElementById('motion-status-pill'),
       hudTop: document.getElementById('hud-top'),
       spellDock: document.getElementById('spell-dock'),
@@ -134,7 +135,12 @@ class MotionFighterApp {
     this.dom.btnStartNoCam.addEventListener('click', () => this.startGame(false));
 
     // Return to Main Lobby Screen buttons (always accessible mid-game!)
-    this.dom.btnHome.addEventListener('click', () => this.returnToMainLobby());
+    window.__returnToMain = () => this.returnToMainLobby();
+    this.dom.btnHome.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.returnToMainLobby();
+    });
     this.dom.btnHelpHome.addEventListener('click', () => this.returnToMainLobby());
     this.dom.btnStagesHome.addEventListener('click', () => this.returnToMainLobby());
 
@@ -377,6 +383,7 @@ class MotionFighterApp {
   }
 
   returnToMainLobby() {
+    if (!this.dom.overlayStart.classList.contains('hidden')) return;
     this.paused = false;
     this.manualShieldHeld = false;
     this.queuedManualSpells.length = 0;
@@ -547,9 +554,12 @@ class MotionFighterApp {
       }
     }
 
-    // Motion status & 2D body-move radar dot
+    // Motion status, live attack power gauge, & 2D body-move radar dot
     if (motionMeta) {
       this.dom.motionStatus.textContent = motionMeta.label;
+      if (this.dom.attackMeterFill) {
+        this.dom.attackMeterFill.style.width = `${Math.round((motionMeta.attackPower || 0) * 100)}%`;
+      }
       const pctX = 50 + (motionMeta.leanRatio || 0) * 36;
       const pctY = 50 - (motionMeta.forwardRatio || 0) * 36;
       this.dom.steerDot.style.left = `${Math.max(12, Math.min(88, pctX))}%`;
