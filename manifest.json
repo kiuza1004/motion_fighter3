@@ -1,0 +1,10 @@
+{
+  "name": "Arcane Doom: Motion Fighter 3",
+  "short_name": "MotionFighter3",
+  "description": "1인칭 DOOM 스타일 모바일 모션캡쳐 마법 액션 게임",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#090814",
+  "theme_color": "#191035",
+  "orientation": "any"
+}

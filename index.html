@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#191035" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Arcane Doom · Motion Fighter 3</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Hidden raw video element for camera stream (playsinline required on iOS Safari) -->
+    <video id="camera-video" autoplay playsinline muted></video>
+
+    <!-- Main 1st-person DOOM Raycaster Canvas -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Top HUD -->
+    <header id="hud-top" class="hidden">
+      <div class="vitals-panel">
+        <div class="bar-row">
+          <span class="bar-label hp-text">HP</span>
+          <div class="bar-track"><div id="hp-fill" class="bar-fill hp"></div></div>
+          <span id="hp-val" class="bar-num">100</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-label mp-text">MP</span>
+          <div class="bar-track"><div id="mp-fill" class="bar-fill mp"></div></div>
+          <span id="mp-val" class="bar-num">100</span>
+        </div>
+        <div class="meta-row">
+          <span id="zone-label">네온 진입로</span>
+          <span id="score-label">SCORE 0</span>
+          <span id="combo-label" class="hidden">x2 COMBO</span>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btn-mode-switch" class="hud-chip" title="이동 모드 전환">🚶 자유이동</button>
+        <button id="btn-calibrate" class="hud-icon" title="중심 자세 보정">🎯</button>
+        <button id="btn-pad-toggle" class="hud-icon" title="터치 이동 패드 토글">🕹️</button>
+        <button id="btn-mute" class="hud-icon" title="소리 켜기/끄기">🔊</button>
+        <button id="btn-help" class="hud-icon" title="모션 가이드">❔</button>
+      </div>
+    </header>
+
+    <!-- Live Steering Meter (shown in Free Motion mode) -->
+    <div id="steer-meter" class="hidden">
+      <span class="steer-arrow">◀</span>
+      <div class="steer-track">
+        <div class="steer-deadzone"></div>
+        <div id="steer-needle" class="steer-needle"></div>
+      </div>
+      <span class="steer-arrow">▶</span>
+      <span id="step-indicator" class="step-pill">정지</span>
+    </div>
+
+    <!-- Live Camera Skeleton PiP -->
+    <div id="camera-pip" class="hidden">
+      <canvas id="pip-canvas" width="160" height="120"></canvas>
+      <div id="motion-status-pill">✨ 마법 준비</div>
+    </div>
+
+    <!-- Center Event Banner -->
+    <div id="event-banner" class="hidden">
+      <div id="banner-title">구역 진입</div>
+      <div id="banner-sub">몬스터를 마법으로 처치하세요</div>
+    </div>
+
+    <!-- Optional Touch Movement D-Pad (auto-shown in No-Camera mode or toggled via 🕹️) -->
+    <div id="touch-dpad" class="hidden">
+      <button id="pad-left" class="pad-btn" aria-label="왼쪽 회전">↺</button>
+      <button id="pad-fwd" class="pad-btn pad-fwd" aria-label="전진">▲</button>
+      <button id="pad-right" class="pad-btn" aria-label="오른쪽 회전">↻</button>
+    </div>
+
+    <!-- Bottom Spell Dock (shows cooldowns & also works via tap/keyboard 1-4) -->
+    <footer id="spell-dock" class="hidden">
+      <button class="spell-btn" data-spell="fireball">
+        <span class="spell-emoji">🔥</span>
+        <span class="spell-name">파이어볼</span>
+        <span class="spell-hint">한손 펀치</span>
+        <span class="spell-cd"></span>
+      </button>
+      <button class="spell-btn" data-spell="frost">
+        <span class="spell-emoji">❄️</span>
+        <span class="spell-name">프로스트</span>
+        <span class="spell-hint">양팔 펼치기</span>
+        <span class="spell-cd"></span>
+      </button>
+      <button class="spell-btn" data-spell="lightning">
+        <span class="spell-emoji">⚡</span>
+        <span class="spell-name">라이트닝</span>
+        <span class="spell-hint">양손 만세</span>
+        <span class="spell-cd"></span>
+      </button>
+      <button class="spell-btn" data-spell="shield" id="btn-spell-shield">
+        <span class="spell-emoji">🛡️</span>
+        <span class="spell-name">실드</span>
+        <span class="spell-hint">양팔 X교차</span>
+        <span class="spell-cd"></span>
+      </button>
+    </footer>
+
+    <!-- Start / Lobby Overlay -->
+    <section id="overlay-start" class="overlay">
+      <div class="card lobby-card">
+        <div class="badge">MOBILE MOTION CAPTURE FPS</div>
+        <h1>ARCANE DOOM</h1>
+        <p class="subtitle">저주받은 네온 도시를 1인칭으로 누비며 모션 마법으로 몬스터를 처치하세요</p>
+
+        <div class="section-title">1. 이동 방식 선택 (게임 중 언제든 전환 가능)</div>
+        <div class="mode-grid">
+          <button class="mode-card active" data-mode="motion" id="select-mode-motion">
+            <div class="mode-head">🚶 모션 자유 이동 <span class="rec-tag">추천</span></div>
+            <div class="mode-desc">제자리 걸음으로 전진 · 상체 좌우 기울임으로 회전하며 자유 탐험</div>
+          </button>
+          <button class="mode-card" data-mode="auto" id="select-mode-auto">
+            <div class="mode-head">🧭 자동 순찰 이동</div>
+            <div class="mode-desc">도시 거리를 자동 이동 · 몬스터 조우 시 정지해 마법 전투에 집중</div>
+          </button>
+        </div>
+
+        <div class="section-title">2. 모션 마법 조작법</div>
+        <div class="gesture-grid">
+          <div class="gesture-item"><span>🔥</span><b>파이어볼</b><small>한 손 펀치</small></div>
+          <div class="gesture-item"><span>❄️</span><b>프로스트</b><small>양팔 활짝 펼치기</small></div>
+          <div class="gesture-item"><span>⚡</span><b>라이트닝</b><small>양손 머리 위 만세</small></div>
+          <div class="gesture-item"><span>🛡️</span><b>아케인 실드</b><small>양팔 가슴 앞 X자</small></div>
+        </div>
+
+        <div id="init-status" class="status-line">스마트폰을 세워두고 상반신이 보이게 서면 가장 잘 인식됩니다.</div>
+
+        <div class="cta-stack">
+          <button id="btn-start-camera" class="btn-primary">📷 카메라 켜고 모션 게임 시작</button>
+          <button id="btn-start-nocam" class="btn-secondary">🎮 카메라 없이 체험 (터치 / 키보드)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Help / Motion Guide Modal -->
+    <section id="overlay-help" class="overlay hidden">
+      <div class="card compact-card">
+        <h2>모션 캡쳐 &amp; 조작 가이드</h2>
+        <ul class="guide-list">
+          <li><b>🚶 제자리 걸음:</b> 어깨가 리듬감 있게 움직이도록 제자리 걸음을 하면 부드럽게 전진합니다.</li>
+          <li><b>↩️↪️ 상체 기울이기:</b> 고개와 상체를 왼쪽/오른쪽으로 살짝 기울이면 시점이 회전합니다.</li>
+          <li><b>🎯 중심 보정:</b> 회전 중심이 어긋났을 때 상단 🎯 버튼을 누르면 현재 자세가 중앙이 됩니다.</li>
+          <li><b>🔥 파이어볼:</b> 한 손을 카메라 쪽으로 빠르게 찌르거나 휘두르세요.</li>
+          <li><b>❄️ 프로스트 웨이브:</b> 양손을 가슴 앞에서 바깥으로 활짝 펼치면 전방 몬스터를 빙결시킵니다.</li>
+          <li><b>⚡ 체인 라이트닝:</b> 양손을 머리 위로 번쩍 들면 하늘에서 연쇄 번개가 떨어집니다.</li>
+          <li><b>🛡️ 아케인 실드:</b> 몬스터가 붉은 탄을 쏠 때 양팔을 X자로 교차하면 방어 및 반사합니다.</li>
+          <li><b>⌨️ PC 테스트:</b> WASD/방향키 이동, 1~4키(또는 Space) 마법 시전 지원.</li>
+        </ul>
+        <button id="btn-close-help" class="btn-primary">계속 플레이</button>
+      </div>
+    </section>
+
+    <!-- Game Over / Victory Overlay -->
+    <section id="overlay-result" class="overlay hidden">
+      <div class="card compact-card">
+        <div id="result-badge" class="badge">MISSION COMPLETE</div>
+        <h2 id="result-title">도시 정화 완료!</h2>
+        <p id="result-sub" class="subtitle">저주받은 도시의 모든 몬스터를 물리쳤습니다.</p>
+        <div class="stats-grid">
+          <div class="stat-box"><small>점수</small><strong id="stat-score">0</strong></div>
+          <div class="stat-box"><small>처치 수</small><strong id="stat-kills">0</strong></div>
+          <div class="stat-box"><small>클리어 시간</small><strong id="stat-time">00:00</strong></div>
+        </div>
+        <div class="cta-stack">
+          <button id="btn-restart" class="btn-primary">🔁 다시 플레이</button>
+          <button id="btn-back-lobby" class="btn-secondary">🏠 모드로비로 돌아가기</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
