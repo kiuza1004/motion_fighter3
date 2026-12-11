@@ -3,11 +3,20 @@
  * Keep synchronized with version.json and CHANGELOG.md on every release.
  */
 
-export const APP_VERSION = 'v1.6.0';
-export const BUILD_TAG = '1.6.0';
+export const APP_VERSION = 'v1.7.0';
+export const BUILD_TAG = '1.7.0';
 export const BUILD_DATE = '2026-12-12';
 
 export const RELEASE_NOTES = [
+  {
+    version: 'v1.7.0',
+    date: '2026-12-12',
+    items: [
+      '화면 내 실시간 모션 민감도 설정 패널(⚙️ 감도) 추가: 공격(1~10)·전진/후진 기울기(1~10)·좌/우 회전(1~10)·이동 속도(0.5x~1.8x) 개별 슬라이더 지원',
+      '1탭 프리셋 3종(🛡️ 안정 / ⚖️ 표준 / ⚡ 초민감) 및 localStorage 자동 저장 지원',
+      '설정 패널을 열면 몬스터 공격은 안전하게 일시정지되고 카메라 실시간 감지 테스트 게이지만 작동해 즉시 튜닝 가능'
+    ]
+  },
   {
     version: 'v1.6.0',
     date: '2026-12-12',

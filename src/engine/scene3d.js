@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js';
-import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid, getActiveStage } from './cityMap.js?v=1.6.0';
+import { MAP_HEIGHT, MAP_WIDTH, getActiveGrid, getActiveStage } from './cityMap.js?v=1.7.0';
 
 /**
  * Ultra-Lean Multi-Biome Three.js r152 3D Renderer + Photorealistic Monster Sprites.

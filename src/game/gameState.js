@@ -4,8 +4,8 @@ import {
   hasLineOfSight,
   moveWithSlide,
   setActiveStage
-} from '../engine/cityMap.js?v=1.6.0';
-import { SPELL_CONFIG, createMonster } from './entities.js?v=1.6.0';
+} from '../engine/cityMap.js?v=1.7.0';
+import { SPELL_CONFIG, createMonster } from './entities.js?v=1.7.0';
 
 function normalizeAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -40,11 +40,16 @@ export class GameState {
     this.onGameOver = callbacks.onGameOver || (() => {});
     this.onVictory = callbacks.onVictory || (() => {});
     this.movementMode = 'motion'; // 'motion' | 'auto'
+    this.speedMultiplier = 1.0;
     this.reset();
   }
 
   setMovementMode(mode) {
     this.movementMode = mode === 'auto' ? 'auto' : 'motion';
+  }
+
+  setSpeedMultiplier(mult) {
+    this.speedMultiplier = Math.max(0.5, Math.min(1.8, Number(mult) || 1.0));
   }
 
   setStage(stageId) {
@@ -205,8 +210,9 @@ export class GameState {
 
   _updateFreeMovement(dt, forward, turn) {
     const p = this.player;
-    const turnSpeed = 2.15;
-    const moveSpeed = 3.2;
+    const speedScale = this.speedMultiplier || 1.0;
+    const turnSpeed = 2.15 * (0.7 + speedScale * 0.3);
+    const moveSpeed = 3.2 * speedScale;
 
     if (Math.abs(turn) > 0.01) {
       p.angle = normalizeAngle(p.angle + turn * turnSpeed * dt);

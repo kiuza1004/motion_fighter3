@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#191035" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Arcane Doom · Motion Fighter 3 (v1.6.0)</title>
-  <link rel="manifest" href="./manifest.json?v=1.6.0" />
-  <link rel="stylesheet" href="./styles.css?v=1.6.0" />
+  <title>Arcane Doom · Motion Fighter 3 (v1.7.0)</title>
+  <link rel="manifest" href="./manifest.json?v=1.7.0" />
+  <link rel="stylesheet" href="./styles.css?v=1.7.0" />
 </head>
 <body>
   <div id="app">
@@ -48,7 +48,7 @@
         <button id="btn-home" class="hud-chip hud-home-btn" type="button" onclick="window.__returnToMain && window.__returnToMain()" title="메인 화면으로 나가기">🏠 메인</button>
         <button id="btn-stage-modal" class="hud-chip" type="button" title="다른 도시/지역으로 이동">🗺️ 지역</button>
         <button id="btn-mode-switch" class="hud-chip" type="button" title="이동 모드 전환">🚶 자유이동</button>
-        <button id="btn-sens" class="hud-chip" type="button" title="모션 공격 민감도 조절">감도:보통</button>
+        <button id="btn-sens" class="hud-chip" type="button" title="화면에서 모션 민감도 실시간 조절">⚙️ 감도</button>
         <button id="btn-calibrate" class="hud-icon" type="button" title="현재 자세를 정지 기준으로 보정">🎯</button>
         <button id="btn-pad-toggle" class="hud-icon" type="button" title="화면 이동 조이스틱 켜기/끄기">🕹️</button>
         <button id="btn-mute" class="hud-icon" type="button" title="소리 켜기/끄기">🔊</button>
@@ -57,7 +57,60 @@
     </header>
 
     <!-- Subtle In-Game Version Tag -->
-    <div id="hud-version" class="hud-version hidden">v1.6.0</div>
+    <div id="hud-version" class="hud-version hidden">v1.7.0</div>
+
+    <!-- Live On-Screen Floating Motion Sensitivity Panel (usable mid-game without blocking camera!) -->
+    <aside id="sens-panel" class="sens-panel hidden" aria-label="모션 민감도 설정">
+      <div class="sens-head">
+        <b>⚙️ 모션 민감도 설정</b>
+        <button id="btn-close-sens" class="sens-close" type="button" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="sens-presets">
+        <button class="preset-btn" data-preset="calm" type="button">🛡️ 안정</button>
+        <button class="preset-btn active" data-preset="balanced" type="button">⚖️ 표준</button>
+        <button class="preset-btn" data-preset="turbo" type="button">⚡ 초민감</button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-top"><span>🔥 공격 모션 감도</span><strong id="val-sens-attack">6 / 10</strong></div>
+        <input id="range-sens-attack" type="range" min="1" max="10" step="1" value="6" />
+        <div class="slider-hints"><span>둔감 (오발 방지)</span><span>민감 (가볍게 발사)</span></div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-top"><span>⬆️ 전진·후진 기울기 감도</span><strong id="val-sens-move">6 / 10</strong></div>
+        <input id="range-sens-move" type="range" min="1" max="10" step="1" value="6" />
+        <div class="slider-hints"><span>크게 숙여야 전진</span><span>살짝만 숙여도 전진</span></div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-top"><span>↩️ 좌·우 회전 감도</span><strong id="val-sens-turn">6 / 10</strong></div>
+        <input id="range-sens-turn" type="range" min="1" max="10" step="1" value="6" />
+        <div class="slider-hints"><span>안정적 회전</span><span>빠른 회전</span></div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-top"><span>🚀 이동 속도</span><strong id="val-sens-speed">1.0x</strong></div>
+        <input id="range-sens-speed" type="range" min="0.5" max="1.8" step="0.1" value="1.0" />
+        <div class="slider-hints"><span>느리게 (0.5x)</span><span>빠르게 (1.8x)</span></div>
+      </div>
+
+      <div class="sens-live-box">
+        <div class="sens-live-top">
+          <span>실시간 감지 테스트</span>
+          <span id="sens-live-label">손을 움직여 테스트해 보세요</span>
+        </div>
+        <div class="sens-live-track">
+          <div id="sens-live-fill" class="sens-live-fill"></div>
+        </div>
+      </div>
+
+      <div class="sens-footer">
+        <button id="btn-sens-calib" class="btn-secondary sens-mini-btn" type="button">🎯 정면 재보정</button>
+        <button id="btn-sens-done" class="btn-primary sens-mini-btn" type="button">적용 완료</button>
+      </div>
+    </aside>
 
     <!-- Live 2D Body-Move Radar (shows exact forward/back lean + left/right turn) -->
     <div id="steer-meter" class="hidden">
@@ -131,7 +184,7 @@
       <div class="card lobby-card">
         <div class="lobby-top-bar">
           <div class="badge">MOBILE MOTION CAPTURE FPS</div>
-          <button id="btn-lobby-version" class="version-pill" type="button" title="버전 이력 보기">v1.6.0</button>
+          <button id="btn-lobby-version" class="version-pill" type="button" title="버전 이력 보기">v1.7.0</button>
         </div>
         <h1>ARCANE DOOM</h1>
         <p class="subtitle">5개 3D 도시·자연 지역을 1인칭으로 누비며 모션 마법으로 몬스터를 처치하세요</p>
@@ -164,9 +217,10 @@
 
         <div class="cta-stack">
           <button id="btn-start-camera" class="btn-primary" type="button">📷 카메라 켜고 모션 게임 시작</button>
-          <div class="cta-row">
-            <button id="btn-start-nocam" class="btn-secondary" type="button">🎮 카메라 없이 체험</button>
-            <button id="btn-lobby-manual" class="btn-secondary" type="button">📖 상세 설명서</button>
+          <div class="cta-row cta-row-3">
+            <button id="btn-start-nocam" class="btn-secondary" type="button">🎮 노캠 체험</button>
+            <button id="btn-lobby-sens" class="btn-secondary" type="button">⚙️ 감도 설정</button>
+            <button id="btn-lobby-manual" class="btn-secondary" type="button">📖 설명서</button>
           </div>
         </div>
       </div>
@@ -177,7 +231,7 @@
       <div class="card manual-card">
         <div class="manual-header">
           <h2>📖 상세 설명서 &amp; 버전</h2>
-          <span id="manual-version-tag" class="version-pill static">v1.6.0</span>
+          <span id="manual-version-tag" class="version-pill static">v1.7.0</span>
         </div>
 
         <div class="manual-tabs" role="tablist">
@@ -225,7 +279,7 @@
               <h3>인식률 &amp; 감도 조절 팁</h3>
               <ul class="guide-list">
                 <li><b>🔥 공격 게이지 바:</b> 우상단 카메라 미리보기(PiP) 아래 주황색 바가 손동작에 따라 차오릅니다. 100%가 되면 파이어볼이 발사됩니다.</li>
-                <li><b>🎚️ 감도 버튼:</b> 공격이 잘 안 나가면 상단 <code>감도:보통</code>을 <b><code>감도:민감</code></b>으로, 오발이 나면 <b><code>감도:둔감</code></b>으로 바꾸세요.</li>
+                <li><b>⚙️ 실시간 감도 패널:</b> 화면 상단 <code>⚙️ 감도</code>(또는 로비 <code>⚙️ 감도 설정</code>)를 열면 공격·기울기·회전 감도(1~10)와 이동 속도(0.5x~1.8x)를 슬라이더로 즉시 조정하고 자동 저장할 수 있습니다.</li>
                 <li><b>📷 카메라 팁:</b> 0.7~1.5m 거리, 역광을 피한 밝은 곳에서 손목에 주황/청록 점이 찍히는지 확인하세요. 하단 마법 버튼 직접 터치도 언제든 가능합니다.</li>
               </ul>
             </div>
@@ -258,7 +312,7 @@
           <div class="manual-pane" data-pane="version">
             <div class="manual-box">
               <h3>현재 설치 버전 &amp; 최신 업데이트 확인</h3>
-              <div id="version-check-status" class="status-line">현재 버전: v1.6.0 · 서버 최신 버전 확인 중...</div>
+              <div id="version-check-status" class="status-line">현재 버전: v1.7.0 · 서버 최신 버전 확인 중...</div>
               <button id="btn-force-refresh" class="btn-secondary" style="margin-top:8px;" type="button">🔄 최신 버전 강제 새로고침 (캐시 우회)</button>
             </div>
             <div id="release-notes-list" class="release-list"></div>
@@ -305,6 +359,6 @@
     </section>
   </div>
 
-  <script type="module" src="./src/main.js?v=1.6.0"></script>
+  <script type="module" src="./src/main.js?v=1.7.0"></script>
 </body>
 </html>

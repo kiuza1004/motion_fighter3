@@ -1,4 +1,4 @@
-import { MAP_HEIGHT, MAP_WIDTH, STAGES, getStageById } from './stages.js?v=1.6.0';
+import { MAP_HEIGHT, MAP_WIDTH, STAGES, getStageById } from './stages.js?v=1.7.0';
 
 export { MAP_HEIGHT, MAP_WIDTH, STAGES, getStageById };
 

@@ -1,12 +1,19 @@
-import { SoundEngine } from './audio/soundEngine.js?v=1.6.0';
-import { STAGES, getActiveStage } from './engine/cityMap.js?v=1.6.0';
-import { DoomRaycaster } from './engine/raycaster.js?v=1.6.0';
-import { Scene3DRenderer } from './engine/scene3d.js?v=1.6.0';
-import { createAssetPack } from './engine/textures.js?v=1.6.0';
-import { GameState } from './game/gameState.js?v=1.6.0';
-import { GestureEngine } from './motion/gestureEngine.js?v=1.6.0';
-import { MotionTracker } from './motion/motionTracker.js?v=1.6.0';
-import { APP_VERSION, BUILD_DATE, RELEASE_NOTES } from './version.js?v=1.6.0';
+import { SoundEngine } from './audio/soundEngine.js?v=1.7.0';
+import { STAGES, getActiveStage } from './engine/cityMap.js?v=1.7.0';
+import { DoomRaycaster } from './engine/raycaster.js?v=1.7.0';
+import { Scene3DRenderer } from './engine/scene3d.js?v=1.7.0';
+import { createAssetPack } from './engine/textures.js?v=1.7.0';
+import { GameState } from './game/gameState.js?v=1.7.0';
+import { GestureEngine } from './motion/gestureEngine.js?v=1.7.0';
+import { MotionTracker } from './motion/motionTracker.js?v=1.7.0';
+import { APP_VERSION, BUILD_DATE, RELEASE_NOTES } from './version.js?v=1.7.0';
+
+const SETTINGS_STORAGE_KEY = 'mf3_motion_settings_v1';
+const SENS_PRESETS = {
+  calm: { attack: 3, move: 4, turn: 4, speed: 0.9 },
+  balanced: { attack: 6, move: 6, turn: 6, speed: 1.0 },
+  turbo: { attack: 9, move: 8, turn: 8, speed: 1.2 }
+};
 
 class MotionFighterApp {
   constructor() {
@@ -55,6 +62,7 @@ class MotionFighterApp {
       btnStartCamera: document.getElementById('btn-start-camera'),
       btnStartNoCam: document.getElementById('btn-start-nocam'),
       btnLobbyManual: document.getElementById('btn-lobby-manual'),
+      btnLobbySens: document.getElementById('btn-lobby-sens'),
       btnLobbyVersion: document.getElementById('btn-lobby-version'),
       manualVersionTag: document.getElementById('manual-version-tag'),
       versionCheckStatus: document.getElementById('version-check-status'),
@@ -62,6 +70,22 @@ class MotionFighterApp {
       releaseNotesList: document.getElementById('release-notes-list'),
       manualTabs: Array.from(document.querySelectorAll('.manual-tab')),
       manualPanes: Array.from(document.querySelectorAll('.manual-pane')),
+
+      sensPanel: document.getElementById('sens-panel'),
+      btnCloseSens: document.getElementById('btn-close-sens'),
+      btnSensDone: document.getElementById('btn-sens-done'),
+      btnSensCalib: document.getElementById('btn-sens-calib'),
+      presetBtns: Array.from(document.querySelectorAll('.preset-btn')),
+      rangeAttack: document.getElementById('range-sens-attack'),
+      rangeMove: document.getElementById('range-sens-move'),
+      rangeTurn: document.getElementById('range-sens-turn'),
+      rangeSpeed: document.getElementById('range-sens-speed'),
+      valAttack: document.getElementById('val-sens-attack'),
+      valMove: document.getElementById('val-sens-move'),
+      valTurn: document.getElementById('val-sens-turn'),
+      valSpeed: document.getElementById('val-sens-speed'),
+      sensLiveFill: document.getElementById('sens-live-fill'),
+      sensLiveLabel: document.getElementById('sens-live-label'),
 
       btnHome: document.getElementById('btn-home'),
       btnHelpHome: document.getElementById('btn-help-home'),
@@ -115,6 +139,7 @@ class MotionFighterApp {
     this.selectedMode = 'motion';
     this.cameraEnabled = false;
     this.paused = false;
+    this.sensPanelOpen = false;
     this.dpadVisible = false;
     this.bannerTimer = 0;
     this.nextManualHand = 'right';
@@ -125,6 +150,7 @@ class MotionFighterApp {
     this.manualShieldHeld = false;
     this.queuedManualSpells = [];
 
+    this._loadMotionSettings();
     this._renderVersionInfo();
     this._renderStageSelectors();
     this._bindEvents();
@@ -147,8 +173,9 @@ class MotionFighterApp {
     this.dom.btnStartCamera.addEventListener('click', () => this.startGame(true));
     this.dom.btnStartNoCam.addEventListener('click', () => this.startGame(false));
 
-    // Lobby Manual & Version modal triggers + Auto-Update Force Refresh
+    // Lobby Manual, Sensitivity & Version modal triggers + Auto-Update Force Refresh
     this.dom.btnLobbyManual.addEventListener('click', () => this.openManual('move'));
+    this.dom.btnLobbySens.addEventListener('click', () => this.openSensitivityPanel());
     this.dom.btnLobbyVersion.addEventListener('click', () => this.openManual('version'));
     this.dom.btnForceRefresh.addEventListener('click', () => this._forceReloadLatest());
     this.dom.updateBar.addEventListener('click', () => this._forceReloadLatest());
@@ -156,6 +183,33 @@ class MotionFighterApp {
     for (const tab of this.dom.manualTabs) {
       tab.addEventListener('click', () => this._switchManualTab(tab.dataset.tab));
     }
+
+    // Live On-Screen Motion Sensitivity Panel controls
+    const onSliderChange = () => {
+      this._applyMotionSettings({
+        attack: Number(this.dom.rangeAttack.value),
+        move: Number(this.dom.rangeMove.value),
+        turn: Number(this.dom.rangeTurn.value),
+        speed: Number(this.dom.rangeSpeed.value)
+      });
+    };
+    this.dom.rangeAttack.addEventListener('input', onSliderChange);
+    this.dom.rangeMove.addEventListener('input', onSliderChange);
+    this.dom.rangeTurn.addEventListener('input', onSliderChange);
+    this.dom.rangeSpeed.addEventListener('input', onSliderChange);
+
+    for (const btn of this.dom.presetBtns) {
+      btn.addEventListener('click', () => {
+        const preset = SENS_PRESETS[btn.dataset.preset];
+        if (preset) this._applyMotionSettings(preset);
+      });
+    }
+    this.dom.btnCloseSens.addEventListener('click', () => this.closeSensitivityPanel());
+    this.dom.btnSensDone.addEventListener('click', () => this.closeSensitivityPanel());
+    this.dom.btnSensCalib.addEventListener('click', () => {
+      this.gestures.requestRecalibrate();
+      this.dom.sensLiveLabel.textContent = '🎯 정면 자세 재보정 중...';
+    });
 
     // Return to Main Lobby Screen buttons (always accessible mid-game!)
     window.__returnToMain = () => this.returnToMainLobby();
@@ -193,18 +247,8 @@ class MotionFighterApp {
     });
 
     this.dom.btnSens.addEventListener('click', () => {
-      const order = ['normal', 'low', 'high'];
-      const labels = { low: '감도:둔감', normal: '감도:보통', high: '감도:민감' };
-      const tips = {
-        low: '크고 확실한 동작에만 공격이 발동합니다 (오작동 최소화)',
-        normal: '표준 감도 — 가슴 앞에서 확실히 펀치하면 발동합니다',
-        high: '가벼운 손동작에도 빠르게 반응합니다'
-      };
-      const idx = (order.indexOf(this.gestures.sensitivity) + 1) % order.length;
-      const next = order[idx];
-      this.gestures.setSensitivity(next);
-      this.dom.btnSens.textContent = labels[next];
-      this.showBanner(`🎚️ 공격 ${labels[next]}`, tips[next]);
+      if (this.sensPanelOpen) this.closeSensitivityPanel();
+      else this.openSensitivityPanel();
     });
 
     this.dom.btnCalibrate.addEventListener('click', () => {
@@ -352,6 +396,73 @@ class MotionFighterApp {
     });
   }
 
+  _loadMotionSettings() {
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch {
+      saved = null;
+    }
+    this._applyMotionSettings(saved || SENS_PRESETS.balanced, false);
+  }
+
+  _applyMotionSettings(next, persist = true) {
+    this.gestures.setSettings(next);
+    const s = this.gestures.settings;
+    this.state.setSpeedMultiplier(s.speed);
+
+    // Sync sliders & labels
+    this.dom.rangeAttack.value = String(s.attack);
+    this.dom.rangeMove.value = String(s.move);
+    this.dom.rangeTurn.value = String(s.turn);
+    this.dom.rangeSpeed.value = s.speed.toFixed(1);
+
+    this.dom.valAttack.textContent = `${s.attack} / 10`;
+    this.dom.valMove.textContent = `${s.move} / 10`;
+    this.dom.valTurn.textContent = `${s.turn} / 10`;
+    this.dom.valSpeed.textContent = `${s.speed.toFixed(1)}x`;
+    this.dom.btnSens.textContent = `⚙️ 감도 ${s.attack}`;
+
+    // Highlight matching preset if exact match
+    for (const btn of this.dom.presetBtns) {
+      const p = SENS_PRESETS[btn.dataset.preset];
+      const match =
+        p &&
+        p.attack === s.attack &&
+        p.move === s.move &&
+        p.turn === s.turn &&
+        Math.abs(p.speed - s.speed) < 0.05;
+      btn.classList.toggle('active', Boolean(match));
+    }
+
+    if (persist) {
+      try {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(s));
+      } catch {
+        // Ignore storage errors in private mode
+      }
+    }
+  }
+
+  openSensitivityPanel() {
+    this.sensPanelOpen = true;
+    if (this.state.status === 'playing') {
+      this.paused = true;
+    }
+    this.dom.btnSensCalib.classList.toggle('hidden', !this.cameraEnabled);
+    this.dom.sensLiveLabel.textContent = this.cameraEnabled
+      ? '손을 움직여 실시간 반응 확인'
+      : '카메라 모드에서 실시간 테스트 가능';
+    this.dom.sensPanel.classList.remove('hidden');
+  }
+
+  closeSensitivityPanel() {
+    this.sensPanelOpen = false;
+    this.paused = false;
+    this.dom.sensPanel.classList.add('hidden');
+  }
+
   _renderVersionInfo() {
     this.dom.btnLobbyVersion.textContent = APP_VERSION;
     this.dom.hudVersion.textContent = APP_VERSION;
@@ -473,6 +584,8 @@ class MotionFighterApp {
   returnToMainLobby() {
     if (!this.dom.overlayStart.classList.contains('hidden')) return;
     this.paused = false;
+    this.sensPanelOpen = false;
+    this.dom.sensPanel.classList.add('hidden');
     this.manualShieldHeld = false;
     this.queuedManualSpells.length = 0;
     this.joy.active = false;
@@ -538,7 +651,7 @@ class MotionFighterApp {
     this.dom.spellDock.classList.toggle('hidden', !visible);
     this.dom.cameraPip.classList.toggle('hidden', !(visible && this.cameraEnabled));
     this.dom.btnCalibrate.classList.toggle('hidden', !this.cameraEnabled);
-    this.dom.btnSens.classList.toggle('hidden', !this.cameraEnabled);
+    this.dom.btnSens.classList.toggle('hidden', !visible);
     this.dom.touchDpad.classList.toggle('hidden', !(visible && this.dpadVisible));
     this.dom.steerMeter.classList.toggle(
       'hidden',
@@ -667,6 +780,17 @@ class MotionFighterApp {
       this.state.time += dt;
       const baseAngle = this.state.stage ? this.state.stage.start.angle : -Math.PI / 2;
       this.state.player.angle = baseAngle + Math.sin(this.state.time * 0.35) * 0.32;
+    } else if (this.state.status === 'playing' && this.sensPanelOpen && this.cameraEnabled) {
+      // Safe live motion testing while Sensitivity Panel is open (monsters paused, no damage!)
+      const sample = this.tracker.sample(nowMs, this._lastMotionMeta);
+      const motionOut = this.gestures.update(sample, dt, nowMs / 1000);
+      this._lastMotionMeta = motionOut.meta;
+      this.dom.sensLiveFill.style.width = `${Math.round((motionOut.meta.attackPower || 0) * 100)}%`;
+      this.dom.sensLiveLabel.textContent =
+        motionOut.spellEvents.length > 0
+          ? `✅ 발동됨! (${motionOut.meta.label})`
+          : motionOut.meta.label;
+      this._updateHud(motionOut.meta);
     } else if (this.state.status === 'playing' && !this.paused) {
       // 1. Sample camera pose & compute gesture output
       let motionOut = null;

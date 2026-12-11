@@ -41,21 +41,58 @@ function elbowAngleDeg(shoulder, elbow, wrist) {
 
 export class GestureEngine {
   constructor() {
-    this.sensitivity = 'normal'; // 'low' | 'normal' | 'high'
+    this.sensitivity = 'normal'; // Legacy label kept in sync with settings
+    this.settings = {
+      attack: 6, // 1 (very strict) .. 10 (very sensitive)
+      move: 6,   // 1 .. 10 forward/backward lean responsiveness
+      turn: 6,   // 1 .. 10 left/right head & body turn responsiveness
+      speed: 1.0 // 0.5 .. 1.8 movement speed multiplier
+    };
     this.reset();
   }
 
-  setSensitivity(level) {
-    if (level === 'low' || level === 'normal' || level === 'high') {
-      this.sensitivity = level;
+  setSettings(partial = {}) {
+    if (typeof partial.attack === 'number') {
+      this.settings.attack = clamp(Math.round(partial.attack), 1, 10);
     }
+    if (typeof partial.move === 'number') {
+      this.settings.move = clamp(Math.round(partial.move), 1, 10);
+    }
+    if (typeof partial.turn === 'number') {
+      this.settings.turn = clamp(Math.round(partial.turn), 1, 10);
+    }
+    if (typeof partial.speed === 'number') {
+      this.settings.speed = clamp(Number(partial.speed), 0.5, 1.8);
+    }
+    this.sensitivity =
+      this.settings.attack <= 3 ? 'low' : this.settings.attack >= 8 ? 'high' : 'normal';
+  }
+
+  setSensitivity(level) {
+    if (level === 'low') this.setSettings({ attack: 3 });
+    else if (level === 'high') this.setSettings({ attack: 9 });
+    else this.setSettings({ attack: 6 });
   }
 
   _sensScale() {
-    // Higher multiplier = stricter threshold (less sensitive)
-    if (this.sensitivity === 'low') return 1.4;
-    if (this.sensitivity === 'high') return 0.7;
-    return 1.0;
+    // attack 1 -> 1.65 (strictest), 6 -> 1.02 (balanced), 10 -> 0.52 (ultra responsive)
+    return Math.max(0.45, 1.65 - (this.settings.attack - 1) * 0.125);
+  }
+
+  _moveParams() {
+    // Higher move sensitivity (1..10) = smaller deadzone & gentler lean needed
+    const m = this.settings.move;
+    const deadzone = 0.155 - (m - 1) * 0.012; // 0.155 (1) .. 0.095 (6) .. 0.047 (10)
+    const span = 0.22 - (m - 1) * 0.013;      // 0.22 (1) .. 0.155 (6) .. 0.103 (10)
+    return { deadzone: Math.max(0.04, deadzone), span: Math.max(0.09, span) };
+  }
+
+  _turnParams() {
+    // Higher turn sensitivity (1..10) = smaller deadzone & snappier rotation gain
+    const tr = this.settings.turn;
+    const deadzone = 0.34 - (tr - 1) * 0.022; // 0.34 (1) .. 0.23 (6) .. 0.142 (10)
+    const span = 0.72 - (tr - 1) * 0.036;     // 0.72 (1) .. 0.54 (6) .. 0.396 (10)
+    return { deadzone: Math.max(0.12, deadzone), span: Math.max(0.32, span) };
   }
 
   reset() {
@@ -292,35 +329,31 @@ export class GestureEngine {
       return out;
     }
 
-    // 2. Intuitive Free Movement:
-    //    - Turn: Natural head turn (yaw) + gentle horizontal body shift
-    //    - Forward/Back: Lean slightly closer to camera = Forward, upright = Stop, lean back = Backward
+    // 2. Intuitive Free Movement (dynamically tuned by user sensitivity sliders!):
     if (this.spellFreezeMoveTimer <= 0 && !this.shieldHeld) {
-      // Steering combines horizontal shift + head yaw for effortless turning
+      const tp = this._turnParams();
       const bodyCenterX = shoulderMidX * 0.45 + headX * 0.55;
       const shiftNorm = (bodyCenterX - this.baseX) / Math.max(0.12, this.baseShoulderW);
       const steerCombined = shiftNorm * 0.72 + this.smooth.headYaw * 0.52;
-      const turnDeadzone = 0.24;
 
       let targetTurn = 0;
-      if (Math.abs(steerCombined) > turnDeadzone) {
-        const excess = clamp((Math.abs(steerCombined) - turnDeadzone) / 0.58, 0, 1);
-        targetTurn = Math.sign(steerCombined) * Math.pow(excess, 1.25);
+      if (Math.abs(steerCombined) > tp.deadzone) {
+        const excess = clamp((Math.abs(steerCombined) - tp.deadzone) / tp.span, 0, 1);
+        targetTurn = Math.sign(steerCombined) * Math.pow(excess, 1.2);
       }
-      this.curTurn = this._ema(this.curTurn, targetTurn, 0.45);
-      this.curLeanX = clamp(steerCombined / 0.75, -1, 1);
+      this.curTurn = this._ema(this.curTurn, targetTurn, 0.48);
+      this.curLeanX = clamp(steerCombined / Math.max(0.4, tp.deadzone + tp.span), -1, 1);
 
-      // Forward / Backward via intuitive upper-body proximity lean!
+      const mp = this._moveParams();
       const proxRatio = (proximity - this.baseProximity) / this.baseProximity;
-      // Forward deadzone +9% closer, Backward deadzone -10% farther -> effortless sitting or standing!
       let targetForward = 0;
-      if (proxRatio > 0.09) {
-        targetForward = clamp((proxRatio - 0.09) / 0.16, 0, 1);
-      } else if (proxRatio < -0.1) {
-        targetForward = -clamp((-proxRatio - 0.1) / 0.16, 0, 0.85);
+      if (proxRatio > mp.deadzone) {
+        targetForward = clamp((proxRatio - mp.deadzone) / mp.span, 0, 1);
+      } else if (proxRatio < -(mp.deadzone + 0.01)) {
+        targetForward = -clamp((-proxRatio - (mp.deadzone + 0.01)) / mp.span, 0, 0.85);
       }
-      this.curForward = this._ema(this.curForward, targetForward, 0.45);
-      this.curLeanY = clamp(proxRatio / 0.22, -1, 1);
+      this.curForward = this._ema(this.curForward, targetForward, 0.48);
+      this.curLeanY = clamp(proxRatio / Math.max(0.12, mp.deadzone + mp.span), -1, 1);
     } else {
       // Damp movement cleanly while guarding or casting so aiming stays rock steady
       this.curForward *= 0.65;
